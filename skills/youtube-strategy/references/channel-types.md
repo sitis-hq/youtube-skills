@@ -181,6 +181,9 @@ New in this repository; written for channels whose videos are an artist's music.
 - **Titles**: the recipe fixes the release title pattern and labels (e.g. `Artist – Title (Official
   Audio)`); this type only adds: search-led Help titles name the mood/activity keyword from seeds.
 - **Thumbnail**: release artwork as the consistent anchor; for Help videos, the mood made visible.
+  The artist and title printed on the artwork repeat the video title by design — that is the
+  release's recognition across YouTube, the stores and its Shorts, not a wasted surface; a hook text
+  instead of them is tested as a Test & Compare variant, never applied as a fix.
 - **Hook**: the song's strongest moment early — the first seconds of a Short are the chorus or the
   drop, not an intro. Each Short of a release has its own entry point and visual (artists.youtube:
   "Make Many Different Shorts for a Song"); the sound may repeat, the opening may not.

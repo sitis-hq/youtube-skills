@@ -11,12 +11,17 @@
 
   title.py --title "..." [--thumb "THREE WORDS MAX"] [--lang en]
   title.py --titles-file titles.txt [--thumb "..."]          one title per line, ranked
+  title.py --title "..." --thumb "ARTIST TITLE" --artwork    the thumbnail is a release's artwork
 
 The pairing is the unit: a thumbnail that repeats the title's words wastes half the click surface.
 Checks: length (100 characters is YouTube's limit; desktop search shows about 60 and a mobile feed
 about 40 — display widths observed, not published limits), all-caps words (more than two), vague
 superlatives (en), a concrete number or date, filler in the first three words (en), title words
 repeated on the thumbnail, and more than three words on the thumbnail.
+
+--artwork: the thumbnail is a music release's artwork, whose text is the artist name and release
+title printed on it. That text is the release's recognisable anchor and repeats the title by design,
+so the repeat and word-count checks do not apply; the answer lists them under `not_applied`.
 
 `score` = 100 - 14 per issue + 4 per good point, clamped to 0..100: a way to rank drafts against each
 other, not a prediction of click-through.
@@ -46,7 +51,7 @@ def words(t: str) -> list[str]:
     return re.findall(r"[^\W_][\w']*", t.lower())
 
 
-def check(title: str, thumb: str | None = None, lang: str = "en") -> dict[str, Any]:
+def check(title: str, thumb: str | None = None, lang: str = "en", artwork: bool = False) -> dict[str, Any]:
     english = lang.split("-")[0] == "en"
     t = title.strip()
     n = len(t)
@@ -85,7 +90,9 @@ def check(title: str, thumb: str | None = None, lang: str = "en") -> dict[str, A
         good.append("an open question")
     if english and not [w for w in words(t)[:3] if w not in STOP]:
         issue("front-load", "the first three words are all filler - move the subject forward")
-    if thumb:
+    if thumb and artwork:
+        good.append("release artwork: the artist and title on it are the release's anchor")
+    elif thumb:
         stop = STOP if english else set()
         tw = {w for w in words(t) if w not in stop and (english or len(w) >= 3)}
         hw = {w for w in words(thumb) if w not in stop and (english or len(w) >= 3)}
@@ -103,6 +110,8 @@ def check(title: str, thumb: str | None = None, lang: str = "en") -> dict[str, A
                            "issues": issues, "good": good}
     if not english:
         out["unsupported"] = ["vague", "front-load"]
+    if thumb and artwork:
+        out["not_applied"] = ["duplicate", "thumb-length"]
     return out
 
 
@@ -114,6 +123,9 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
     src.add_argument("--titles-file", help="a file with one title per line")
     p.add_argument("--thumb", help="the thumbnail's text")
     p.add_argument("--lang", default="en", help="the title's language (default en)")
+    p.add_argument("--artwork", action="store_true",
+                   help="the thumbnail is a music release's artwork (artist and title printed on it): "
+                        "the repeat and word-count checks do not apply")
     a = p.parse_args(argv)
     if a.title is not None:
         titles = [a.title]
@@ -124,7 +136,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             raise Refusal(f"cannot read {a.titles_file}: {e.strerror}") from None
     if not titles or not any(t.strip() for t in titles):
         raise Refusal("no title given")
-    rows = sorted((check(t, a.thumb, a.lang) for t in titles), key=lambda r: -r["score"])
+    rows = sorted((check(t, a.thumb, a.lang, a.artwork) for t in titles), key=lambda r: -r["score"])
     return {"ok": True, "titles": rows}
 
 

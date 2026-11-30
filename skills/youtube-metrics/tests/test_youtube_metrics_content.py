@@ -133,6 +133,15 @@ class Title(unittest.TestCase):
         self.assertEqual(r["unsupported"], ["vague", "front-load"])
         self.assertIn("duplicate", [i["check"] for i in r["issues"]])
 
+    def test_release_artwork_repeats_the_title_by_design(self):
+        title_ = "Dustin Vane - Cactus Jack (Official Music Video) Outlaw Country"
+        plain = title.check(title_, "DUSTIN VANE CACTUS JACK")
+        art = title.check(title_, "DUSTIN VANE CACTUS JACK", artwork=True)
+        self.assertTrue({"duplicate", "thumb-length"} <= {i["check"] for i in plain["issues"]})
+        self.assertFalse({"duplicate", "thumb-length"} & {i["check"] for i in art["issues"]})
+        self.assertEqual(art["not_applied"], ["duplicate", "thumb-length"])
+        self.assertNotIn("not_applied", plain)
+
     def test_english_checks(self):
         r = title.check("The ultimate guide to everything")
         checks = {i["check"] for i in r["issues"]}

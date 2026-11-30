@@ -37,7 +37,9 @@ judgement (the output then carries `"faces": null` — say so in the report).
 
 1. Open the 120 px and 168 px previews. Subject, text and emotion must read there — a fail at
    168 px is a critical issue whatever the full-size image looks like.
-2. Put the title next to the thumbnail text: the text must not repeat the title.
+2. Put the title next to the thumbnail text: the text must not repeat the title — except a
+   music-artist release video, whose thumbnail is the release artwork with the artist and title on it
+   (`references/checklist.md`, item 3).
 3. Walk the checklist (`references/checklist.md` → "Judging"); report issues Critical → Low with the
    measurement or preview that shows each one.
 4. Competitor comparison: download their thumbnails into one folder (`youtube-data`'s

@@ -18,7 +18,7 @@ is `{"ok": false, "error": ...}` with exit code 2 — it names what is wrong wit
 | Outliers against each channel's median | `swipe.py videos.json --direction up\|down\|both` | — (analysis) |
 | Why viewers leave | `retention.py retention-ID.csv --axis percent --duration S --transcript ID.srt` | — (diagnosis) |
 | Studio's Intro: the share still watching at 30 s | the same call; `intro_30s` (needs `--duration` on a percent axis) | — (diagnosis) |
-| Lint a title with its thumbnail text | `title.py --title "..." --thumb "..." --lang <lang>` or `--titles-file` | — |
+| Lint a title with its thumbnail text | `title.py --title "..." --thumb "..." --lang <lang>` or `--titles-file`; `--artwork` when the thumbnail is a music release's artwork | — |
 | Check a description's chapters | `chapters.py validate --description-file d.txt --duration S` | — |
 | Draft chapters from a transcript | `chapters.py draft ID.srt --target 7 --lang <lang>` | — |
 | Dead air, filler, restarts | `deadair.py ID.srt --lang <lang>` | — |
@@ -59,7 +59,9 @@ python3 <records-base>/scripts/records.py write velocity --video-id ID --as-of 2
   "healthy" verdict, because no published benchmark backs one.
 - **title.py**'s score ranks drafts against each other; it predicts nothing about CTR. Checks that
   are English-only are listed under `unsupported` for other languages. The "no number" check does
-  not fit music releases (artist – song titles); ignore it there.
+  not fit music releases (artist – song titles); ignore it there. A music release's thumbnail is its
+  artwork, with the artist and title printed on it: pass `--artwork`, and the repeat and word-count
+  checks are not applied (youtube-thumbnail-check `checklist.md`, item 3).
 - **YPP** thresholds change on 2027-02-01 for new applications; `ypp.py` dates each with its
   source. Analytics watch time overstates qualified hours (it includes Shorts-feed and non-public
   time) — call the result a bound and point to Studio's Earn tab.

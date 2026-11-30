@@ -41,7 +41,9 @@ facts about the algorithm; a step may break one when it says why.
   neither with a checkable source. Use the length the promise needs.
 - The promise of the title is kept by the first seconds of the video and the thumbnail. Title and
   thumbnail are one unit: the thumbnail text adds to the title, it does not repeat it (the pairing
-  check is youtube-metrics' title/thumbnail-text check).
+  check is youtube-metrics' title/thumbnail-text check). A music-artist release video is the
+  exception: its thumbnail is the release artwork, whose artist and title repeat the title by design
+  (youtube-thumbnail-check `checklist.md`, item 3; `title.py --artwork`).
 - Write several (ten is cheap), lint all, keep two or three; for a test, vary one thing at a time.
 - Surface decides the order of hook and keyword (ours, from youtube-seo-optimize):
 
