@@ -200,6 +200,24 @@ class Excluded(unittest.TestCase):
         self.assertEqual(by_id["bbbbbbbbbb2"]["owned_by_unattributed"], "publish:bbbbbbbbbb2")
         self.assertEqual(by_id["bbbbbbbbbb8"]["owned_by_unattributed"], "claim:upload:video:abcdef123456")
 
+    def test_a_video_the_records_give_this_release_is_its_whatever_its_title_says(self):
+        # The dry scan of 2026-12-09: a release's preview, recorded as its own, was titled with the song's
+        # name cut short (its first word left out), so the title match never saw it and the scan had the
+        # record's video as not this release's.
+        recs = [{"key": "publish:dddddddddd1", "data": {"video_id": "dddddddddd1", "release": SPEC,
+                                                        "format": "short"}}]
+        out = match([video("dddddddddd1", "Neon Hearts – High drops Sat", 31),
+                     video("dddddddddd2", "Neon Hearts – High drops Sat", 31)], recs)
+        self.assertEqual(ids(out), ["dddddddddd1"])  # the unrecorded twin is still no candidate
+        got = out["candidates"][0]
+        self.assertEqual((got["recorded"], got["class"], got["status"], got.get("title_without_song")),
+                         ("publish:dddddddddd1", "short", "public", True))
+
+    def test_a_video_the_records_give_another_release_stays_out_whatever_its_title(self):
+        recs = [{"key": "publish:dddddddddd3", "data": {"video_id": "dddddddddd3", "release": OTHER}}]
+        out = match([video("dddddddddd3", "Neon Hearts – High drops Sat", 31)], recs)
+        self.assertEqual((ids(out), out["excluded"]), ([], []))
+
     def test_a_video_uploaded_by_a_run_that_failed_after_the_upload_is_asked_never_hidden(self):
         # The shape of a release whose "Distribute video to YouTube" uploaded the full video and then
         # failed: the upload claim holds the id, and no publish record names the release.

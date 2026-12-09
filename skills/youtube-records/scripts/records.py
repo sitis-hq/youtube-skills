@@ -1066,13 +1066,21 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
         segments, blocks = _title_parts(v.get("title") or "", title)
         found = next(((k, i) for k, words in enumerate(segments) for i in range(len(words) - n + 1)
                       if words[i:i + n] == song), None)
+        by_record = False
         if found is None:
             whole = _tokens(v.get("title") or "")
-            if not any(whole[i:i + n] == song for i in range(len(whole) - n + 1)):
+            if any(whole[i:i + n] == song for i in range(len(whole) - n + 1)):
+                # The song's words run across a separator: found, never missed, and asked.
+                segments, blocks, found = [song], [], (0, 0)
+                split = True
+            elif vid in mine:
+                # A video the records give this release is its own whatever its title says: a channel
+                # titles a teaser in its own words ("High drops Sat" for "Fly High"), and the
+                # record, not the title, says whose it is.
+                segments, blocks, found = [song], [], (0, 0)
+                split, by_record = False, True
+            else:
                 continue
-            # The song's words run across a separator: found, never missed, and asked.
-            segments, blocks, found = [song], [], (0, 0)
-            split = True
         else:
             split = False
         k, at_run = found
@@ -1104,6 +1112,7 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
                            "story": "(story)" in (v.get("title") or "").casefold(),
                            "recorded": mine.get(vid), **({"extra_words": extra} if extra else {}),
                            **({"split_by_separator": True} if split else {}),
+                           **({"title_without_song": True} if by_record else {}),
                            **({"owned_by_unattributed": unattributed[vid]} if vid in unattributed else {})})
     return {"title": title, "audio_seconds": audio_seconds, "release": release, "candidates": candidates,
             "excluded": excluded}

@@ -293,7 +293,7 @@ releases and their dates; Planning does not plan them.
   a run can fail after its external act. Only a read of the platform made by the recipe settles it;
   until then the status is "not verified". A channel's uploads are matched to a release with
   `records.py match-uploads` (the song's whole title: a title with other words is asked; only ids a record gives to another release or a mix
-  excluded, while an id a record names without any release stays a candidate and is asked; full or
+  excluded, while an id a record names without any release stays a candidate and is asked, and an id a record gives this release is its candidate whatever its title says; full or
   Short by the song's own length, and anything much longer than the song asked).
 - **The date.** A release's date is occupied while it is active. Release dates are Fridays (music's
   global release day, and the day Spotify's Release Radar refreshes); the time is the project's
