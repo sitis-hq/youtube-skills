@@ -159,6 +159,24 @@ class Uploads(Patched):
         self.assertEqual([i["video_id"] for i in out["items"]], [vid(1)])
         self.assertEqual(len(fake.calls), 1)
         self.assertEqual(out["quota"]["data_api_units"], 1)
+        # Stopped by --since: the list is not the whole channel, and says so.
+        self.assertTrue(out["truncated"])
+
+    def test_a_list_cut_at_max_says_it_is_truncated_and_a_whole_one_says_it_is_not(self):
+        def handler(m, path, q, b):
+            page = int(q.get("pageToken") or 0)
+            items = [{"contentDetails": {"videoId": vid(page * 50 + i), "videoPublishedAt": "2026-10-20T00:00:00Z"}}
+                     for i in range(50)]
+            return {"items": items, **({"nextPageToken": str(page + 1)} if page < 2 else {})}
+        self.use(Fake(handler))
+        cut = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "60"])
+        self.assertEqual((len(cut["items"]), cut["truncated"], cut["max"]), (60, True, 60))
+        self.use(Fake(handler))
+        cut = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "100"])
+        self.assertEqual((len(cut["items"]), cut["truncated"]), (100, True))  # a third page was left
+        self.use(Fake(handler))
+        whole = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000"])
+        self.assertEqual((len(whole["items"]), whole["truncated"]), (150, False))
 
 
 class Search(Patched):

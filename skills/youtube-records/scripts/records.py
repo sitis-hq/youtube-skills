@@ -13,6 +13,9 @@ Commands (all print JSON on stdout; a refusal exits 2 with {"ok": false, "error"
   records.py check KIND --field ...   validate; print {"key", "data"} without writing
   records.py write KIND --field ...   validate, then upsert through `ai-integration`
   records.py state --data JSON       active, lapsed, released or dropped, for a release record
+  records.py match-uploads --title T --audio-seconds N --uploads-file F --release SPEC
+                        [--records-file F] [--performer NAME] [--ignore WORD] [--now ISO]
+                                       which of the channel's uploads are this release's videos
   records.py consent --data JSON     yes, declined or unanswered: may this release be pitched
   records.py pitch-plan --today D --lead-days N --releases F [--pitched F] [--open-claims F]
                         [--reservation JSON] [--publishes F] [--candidate SPEC]
@@ -47,6 +50,13 @@ CHANNEL_ID = re.compile(r"^UC[A-Za-z0-9_-]{22}$")
 # A top-level comment id, or a reply's "<parent>.<reply>". Neither has a fixed length.
 COMMENT_ID = re.compile(r"^[A-Za-z0-9_-]{10,}(\.[A-Za-z0-9_-]{10,})?$")
 SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+# The distributor's album id, as its release page's address carries it; only its shape is checked.
+ALBUM_UUID = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+# What the distributor's release page says a release is (CONTRACT.md, rule 17). Only `live` makes a
+# committed release whose date has passed `released`; every state is a listing, so none is "not out".
+# `unknown`: listed (so out), but its state was not read from a status the page showed.
+DISTRIBUTOR_STATES = ("live", "scheduled", "in_review", "processing", "needs_fix", "rejected", "taken_down",
+                      "unknown")
 
 
 class Refusal(Exception):
@@ -494,6 +504,10 @@ kind(Kind(
         "video_id": opt(_video, "the main video, once uploaded"),
         "moves": opt(_list_of(_move), "every change of date: {from, to, at} or FROM>TO; repeat the flag"),
         "note": opt(_text, "why it was dropped, or anything the next reader needs"),
+        "distributor_state": opt(_enum(*DISTRIBUTOR_STATES),
+                                 "what the distributor's release page showed when it was last read"),
+        "albumuuid": opt(_match(ALBUM_UUID, "the distributor's album id"),
+                         "the distributor's album id, from its release page's address"),
     },
     make_key=lambda d: f"release:{d['spec']}",
     checks=(_pitch_needs_consent,),
@@ -912,9 +926,193 @@ def release_state(release: dict[str, Any], publishes: list[dict[str, Any]], toda
     if status == "held" and day < now:
         return "lapsed"
     spec = release.get("spec")
-    if status == "committed" and day <= now and any(p.get("release") == spec for p in publishes):
+    # A song the distributor shows live is out even when no video of it was ever uploaded: without
+    # this a release made only through the distributor stayed active for ever.
+    out = any(p.get("release") == spec for p in publishes) or release.get("distributor_state") == "live"
+    if status == "committed" and day <= now and out:
         return "released"
     return "active"
+
+
+# Words a channel adds around a song's title; they never tell one song from another.
+UPLOAD_NOISE = ("official", "music", "video", "visualizer", "preview", "story", "lyric", "lyrics", "audio",
+                "shorts", "short", "hd", "4k", "mv")
+# Record kinds that give a video to a release or a mix (CONTRACT.md, rule 17). Analytics rows
+# (`studio:`, `watch:`, `velocity:`) name videos but own none, so they exclude nothing.
+OWNING_KINDS = ("publish", "release", "mix", "claim", "youtube")
+FULL_SHARE = 0.8    # a full video runs at least this share of the song
+# and at most this share: a mix or an extended cut carrying the song's name is longer, and is asked.
+FULL_MAX_SHARE = 1.25
+SHORT_SHARE = 0.5   # a Short of the song runs under this share of it
+SHORT_SECONDS = 180  # and no longer than YouTube's Short
+
+
+def _tokens(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", (text or "").casefold())
+
+
+# Where a channel puts its noise: a bracketed part, a tag, or a part after a separator. A word anywhere
+# else is a word of the title, so "Love Story" is never "Love" with a noise word dropped.
+BRACKETS = re.compile(r"[(\[{【][^)\]}】]*[)\]}】]")
+TAG = re.compile(r"#[^\W_]+")
+SEPARATORS = (("|", r"\s*\|\s*"), ("-", r"\s+-\s+"), ("–", r"\s*–\s*"), ("—", r"\s+—\s+"), ("/", r"\s+/\s+"),
+              (":", r":\s+"))
+
+
+def _title_parts(raw: str, song_raw: str) -> tuple[list[list[str]], list[str]]:
+    """A video title's own segments (each a list of words) and the words of its brackets and tags.
+
+    A bracket or a separator the song's own title holds ("Love: Part 2") is the title's, not the channel's.
+    """
+    text = raw or ""
+    blocks: list[str] = []
+    if not BRACKETS.search(song_raw or ""):
+        blocks += [t for b in BRACKETS.findall(text) for t in _tokens(b)]
+        text = BRACKETS.sub(" ", text)  # removed in place: a run that a bracket splits is still found
+    text = TAG.sub(" ", text)
+    seps = [rx for ch, rx in SEPARATORS if ch not in (song_raw or "")]
+    parts = re.split("|".join(seps), text) if seps else [text]
+    return [t for t in (_tokens(x) for x in parts) if t], blocks
+
+
+def _video_ids(node: Any) -> list[str]:
+    found: list[str] = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k in ("video_id", "videoId") and isinstance(v, str) and VIDEO_ID.match(v):
+                found.append(v)
+            else:
+                found += _video_ids(v)
+    elif isinstance(node, list):
+        for v in node:
+            found += _video_ids(v)
+    return found
+
+
+UUID_PART = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def _owned_ids(records_list: list[dict[str, Any]], release: str
+               ) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """Ids the records give to another release or a mix (excluded), to this release (recorded), and to
+    no release at all (unattributed: a candidate that goes to the owner, never hidden)."""
+    excluded: dict[str, str] = {}
+    mine: dict[str, str] = {}
+    unattributed: dict[str, str] = {}
+    for entry in records_list:
+        key = str(entry.get("key") or "")
+        data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+        kind_name = key.split(":", 1)[0]
+        if kind_name not in OWNING_KINDS:
+            continue
+        if kind_name == "mix":
+            for song in data.get("songs") or []:
+                if isinstance(song, dict) and song.get("video_id"):
+                    (mine if song.get("release") == release else excluded)[song["video_id"]] = key
+            if data.get("video_id"):
+                excluded[data["video_id"]] = key
+            continue
+        named = {v for v in (data.get("release"), data.get("spec")) if isinstance(v, str) and v} | \
+            {part for part in key.split(":") if UUID_PART.match(part)}
+        target = mine if release in named else excluded if named else unattributed
+        for vid in _video_ids(data):
+            target[vid] = key
+    for vid in mine:
+        excluded.pop(vid, None)
+        unattributed.pop(vid, None)
+    for vid in excluded:
+        unattributed.pop(vid, None)
+    return excluded, mine, unattributed
+
+
+def _status(v: dict[str, Any], now: datetime) -> str:
+    privacy = v.get("privacy")
+    if privacy == "public":
+        return "public"
+    if privacy == "private" and v.get("publish_at"):
+        at = datetime.fromisoformat(str(v["publish_at"]).replace("Z", "+00:00"))
+        return "scheduled" if at > now else "private"
+    return privacy if privacy in ("private", "unlisted") else "unknown"
+
+
+def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: float, release: str,
+                  records_list: list[dict[str, Any]], performer: str | None = None,
+                  ignore: list[str] | tuple[str, ...] = (), now: str | None = None) -> dict[str, Any]:
+    """The channel's uploads that could be this release's videos, each classed full, short or ask.
+
+    The song's words must be a contiguous run of whole words of one segment of the title, so "Fly High" is
+    not found in "Fly Highway". The channel's own noise, the performer's words and the genre words given
+    are dropped only where a channel puts them: in a bracket, a tag, or a segment after a separator
+    ("Fly High (Official Video)", "Fly High | Lyrics", "Neon Hearts – Fly High"), and the performer's
+    name right before or after the song's words. Inside the title's own words a noise word is a word of
+    another song ("Love Story" is not "Love"). A title with any other word ("Fly High Again") is another
+    song until the owner says otherwise: it is asked, with the words named, because every song runs three
+    or four minutes and the length cannot tell them apart. The class is measured against the song's
+    length, never guessed from the title, and what falls between a full video and a Short is asked.
+    """
+    song = _tokens(title)
+    if not song:
+        raise Refusal("--title has no words to match")
+    if not audio_seconds or audio_seconds <= 0:
+        raise Refusal("--audio-seconds must be the song's length, above zero")
+    noise = (set(UPLOAD_NOISE) | set(_tokens(performer or "")) | {t for w in ignore for t in _tokens(w)}) - set(song)
+    at = datetime.fromisoformat((now or datetime.now(timezone.utc).isoformat()).replace("Z", "+00:00"))
+    excluded_ids, mine, unattributed = _owned_ids(records_list, release)
+    candidates, excluded = [], []
+    singer = [t for t in _tokens(performer or "") if t not in song]
+    n = len(song)
+    for v in videos:
+        vid = v.get("video_id")
+        segments, blocks = _title_parts(v.get("title") or "", title)
+        found = next(((k, i) for k, words in enumerate(segments) for i in range(len(words) - n + 1)
+                      if words[i:i + n] == song), None)
+        if found is None:
+            whole = _tokens(v.get("title") or "")
+            if not any(whole[i:i + n] == song for i in range(len(whole) - n + 1)):
+                continue
+            # The song's words run across a separator: found, never missed, and asked.
+            segments, blocks, found = [song], [], (0, 0)
+            split = True
+        else:
+            split = False
+        k, at_run = found
+        before, after = segments[k][:at_run], segments[k][at_run + n:]
+        # The performer's name right against the song's words is a credit, not a word of the title.
+        if singer and before[-len(singer):] == singer:
+            before = before[:-len(singer)]
+        if singer and after[:len(singer)] == singer:
+            after = after[len(singer):]
+        beside = [t for j, words in enumerate(segments) if j != k for t in words] + blocks
+        extra = before + after + [t for t in beside if t not in noise]
+        if vid in excluded_ids:
+            excluded.append({"video_id": vid, "title": v.get("title"), "owned_by": excluded_ids[vid]})
+            continue
+        seconds = v.get("duration_s")
+        if seconds is None or vid in unattributed or extra or split:
+            cls = "ask"
+        elif FULL_SHARE * audio_seconds <= seconds <= FULL_MAX_SHARE * audio_seconds:
+            cls = "full"
+        elif seconds > FULL_MAX_SHARE * audio_seconds:
+            cls = "ask"
+        elif seconds <= SHORT_SECONDS and seconds < SHORT_SHARE * audio_seconds:
+            cls = "short"
+        else:
+            cls = "ask"
+        candidates.append({"video_id": vid, "title": v.get("title"), "duration_s": seconds, "class": cls,
+                           "status": _status(v, at), "published_at": v.get("published_at"),
+                           "publish_at": v.get("publish_at"),
+                           "story": "(story)" in (v.get("title") or "").casefold(),
+                           "recorded": mine.get(vid), **({"extra_words": extra} if extra else {}),
+                           **({"split_by_separator": True} if split else {}),
+                           **({"owned_by_unattributed": unattributed[vid]} if vid in unattributed else {})})
+    return {"title": title, "audio_seconds": audio_seconds, "release": release, "candidates": candidates,
+            "excluded": excluded}
+
+
+def _file_sha256(path: str) -> str:
+    import hashlib
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
 
 
 def consent(release: dict[str, Any]) -> str:
@@ -1124,6 +1322,16 @@ def parser() -> argparse.ArgumentParser:
     pp.add_argument("--releases", required=True, help="a JSON file: the release records' data (a list)")
     pp.add_argument("--publishes", help="a JSON file: the publish records' data (a list)")
     pp.add_argument("--candidate", help="a release's Spec id: what to offer it")
+    mu = sub.add_parser("match-uploads", help="which of the channel's uploads are this release's videos")
+    mu.add_argument("--title", required=True, help="the song's title (release.title)")
+    mu.add_argument("--audio-seconds", type=float, required=True, help="the song's own length")
+    mu.add_argument("--uploads-file", required=True,
+                    help="youtube-data's `uploads --with-stats` answer (its videos carry the status)")
+    mu.add_argument("--records-file", help="a JSON file: the memory's records, [{key, data}]")
+    mu.add_argument("--release", required=True, help="this release's Spec id")
+    mu.add_argument("--performer", help="the performer's name, dropped from titles")
+    mu.add_argument("--ignore", action="append", default=[], help="a genre word dropped from titles; repeat")
+    mu.add_argument("--now", help="ISO time a schedule is compared with (default: now)")
     cs = sub.add_parser("consent", help="yes, declined or unanswered, for a release record")
     cs.add_argument("--data", required=True, help="the release record's data as JSON")
     vp = sub.add_parser("validate", help="check a stored record")
@@ -1180,6 +1388,30 @@ def main(argv: list[str] | None = None) -> int:
                 today=_date("today", args.today), lead_days=args.lead_days, pitched=load(args.pitched),
                 open_claims=load(args.open_claims), reservation=reservation, releases=load(args.releases),
                 publishes=load(args.publishes), candidate=args.candidate)}
+        elif args.command == "match-uploads":
+            try:
+                uploads = json.load(open(args.uploads_file, encoding="utf-8"))
+                recs = json.load(open(args.records_file, encoding="utf-8")) if args.records_file else []
+            except (OSError, json.JSONDecodeError) as e:
+                raise Refusal(f"cannot read the input: {e}") from None
+            # A shape this does not know is refused: read as no records, it would exclude nothing and
+            # give nothing as this release's own.
+            if isinstance(recs, dict) and isinstance(recs.get("records") or recs.get("data"), list):
+                recs = recs.get("records") or recs.get("data")
+            if not isinstance(recs, list) or not all(isinstance(r, dict) and isinstance(r.get("key"), str)
+                                                     for r in recs):
+                raise Refusal("the records file is not a list of {key, data} records")
+            videos = uploads.get("videos") if isinstance(uploads, dict) else None
+            if not isinstance(videos, list):
+                raise Refusal("the uploads file has no videos with their status: list them with "
+                              "`data_api.py uploads --with-stats`")
+            out = {"ok": True, **match_uploads(title=args.title, videos=videos, audio_seconds=args.audio_seconds,
+                                               release=args.release, records_list=recs,
+                                               performer=args.performer, ignore=args.ignore, now=args.now),
+                   # The exact inputs, so a scan can refuse a match made from another list or without records.
+                   "uploads_sha256": _file_sha256(args.uploads_file),
+                   "records_sha256": _file_sha256(args.records_file) if args.records_file else None,
+                   "records_count": len(recs)}
         elif args.command == "consent":
             try:
                 rel = json.loads(args.data)

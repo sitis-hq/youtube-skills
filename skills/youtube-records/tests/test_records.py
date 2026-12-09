@@ -456,6 +456,42 @@ class ReleaseState(unittest.TestCase):
     def test_only_the_owners_stop_drops_a_release(self):
         self.assertEqual(records.release_state({**self.R, "status": "dropped"}, [], "2026-12-01"), "dropped")
 
+    def test_a_release_the_distributor_shows_live_is_released_without_a_publish(self):
+        # A song released through the distributor and never uploaded as a video stayed active forever.
+        live = {**self.R, "distributor_state": "live"}
+        self.assertEqual(records.release_state(live, [], "2026-12-05"), "released")
+        self.assertEqual(records.release_state(live, [], "2026-12-03"), "active")  # its date is ahead
+        for state in ("scheduled", "in_review", "processing", "needs_fix", "rejected", "taken_down"):
+            self.assertEqual(records.release_state({**self.R, "distributor_state": state}, [], "2026-12-05"),
+                             "active", state)
+        self.assertEqual(records.release_state({**live, "status": "held"}, [], "2026-12-05"), "lapsed")
+
+
+class ReleaseFromTheDistributor(unittest.TestCase):
+    """The release record a scan writes from the distributor's page: its state and album id ride along."""
+
+    RAW = {"spec": SPEC, "date": "2026-02-27", "time": "10:00", "title": "Night Bus", "pitch_ok": "false",
+           "status": "committed", "held_at": "2026-12-09T10:00:00Z", "source": "Create Music Release",
+           "submitted_at": "2026-02-15T00:00:00Z", "note": "from the distributor"}
+
+    def test_the_state_and_the_album_id_are_kept(self):
+        key, data = records.build("release", {**self.RAW, "distributor_state": "live",
+                                              "albumuuid": "A1B2C3D4-0000-4000-8000-00000000ABCD"})
+        self.assertEqual((data["distributor_state"], data["albumuuid"]),
+                         ("live", "A1B2C3D4-0000-4000-8000-00000000ABCD"))
+        self.assertEqual(records.validate_stored(key, data), "release")
+
+    def test_a_listing_whose_state_could_not_be_read_is_kept_as_unknown_and_is_not_released(self):
+        # Listed, so out; but a state guessed from words on the page would be worse than none.
+        key, data = records.build("release", {**self.RAW, "distributor_state": "unknown"})
+        self.assertEqual(records.validate_stored(key, data), "release")
+        self.assertEqual(records.release_state(data, [], "2026-12-09"), "active")
+
+    def test_an_unknown_state_or_a_malformed_album_id_is_refused(self):
+        for extra in ({"distributor_state": "released"}, {"albumuuid": "../x"}, {"albumuuid": "x y"}):
+            with self.assertRaises(records.Refusal, msg=extra):
+                records.build("release", {**self.RAW, **extra})
+
 
 class EveryKindRoundTrips(unittest.TestCase):
     """Every kind written is readable back. Why: a kind added without its key shape is read as foreign

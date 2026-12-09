@@ -74,7 +74,23 @@ calls `ai-integration upsert-template-record` only for a valid record. Output is
   write only if unchanged, one retry). A lost condition exits 4: re-read, never retry blindly. The
   pitch reservation is taken only with `write --if-absent` or `--if-updated-at`, never `update`.
   `state --data '<release>' --publishes F` gives active / lapsed / released / dropped (`CONTRACT.md`,
-  rule 17).
+  rule 17); a release the distributor shows `live` is released without a publish.
+- **Which uploads are a release's.** `match-uploads --title <song> --audio-seconds <its length>
+  --uploads-file <data_api.py uploads --with-stats> --records-file <the records> --release <Spec id>
+  [--performer <name>] [--ignore <genre word>]` → each upload whose title holds the song's words as
+  whole contiguous words, classed `full` (80–125 % of the song), `short` (≤ 180 s and under half) or
+  `ask` (between, longer, of unknown length, or a title with any word beyond the song's, named in
+  `extra_words`). The channel's noise words, the performer's name and the `--ignore` words are dropped
+  only beside the title, in a bracket, a tag or a segment after a separator ("Love (Official Video)",
+  "Love | Lyrics", "Neon Hearts – Love"); inside the title's own words a noise word is another song's
+  ("Love Story" is asked for "Love"), and the song's words split by a separator are asked
+  (`split_by_separator`), never missed. Each candidate has its status (public, scheduled, private, unlisted)
+  and the `(Story)` marker. Ids that another release's or a mix's records own are excluded and listed;
+  an id a record names without naming any release (`owned_by_unattributed`) is a candidate classed
+  `ask`. The answer carries `uploads_sha256`, `records_sha256` and `records_count`, the exact inputs it
+  was made from. A records file that is not a list of `{key, data}` is refused, never read as empty. It
+  never decides; the recipe asks the owner whatever is not exactly one public full
+  video.
 - **The pitch plan.** `consent --data '<release>'` → yes / declined / unanswered. `pitch-plan --today D
   --lead-days N --releases F [--pitched F] [--open-claims F] [--reservation JSON] [--publishes F]
   [--candidate SPEC]` → when the next pitch slot opens, whether the reservation is live or free (and

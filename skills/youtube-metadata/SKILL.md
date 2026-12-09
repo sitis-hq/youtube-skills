@@ -55,14 +55,20 @@ description. `facts` gives lengths, bytes, the hashtags found and the parsed cha
 ## Applying to a published video
 
 After the owner's yes, a change goes out through one script; each command claims its intent key
-itself (`metadata:video:<id>:<desired state>`, `thumbnail:video:<id>:<image>`), so a repeated run
-skips:
+itself (`metadata:video:<id>:<desired state>`, `thumbnail:video:<id>:<image>`,
+`schedule:video:<id>:<time>`), so a repeated run skips:
 
 ```bash
 python3 <base>/scripts/apply_video.py metadata --video-id <id> --desired meta.json --dry-run   # show the owner the diff
 python3 <base>/scripts/apply_video.py metadata --video-id <id> --desired meta.json
 python3 <base>/scripts/apply_video.py thumbnail --video-id <id> --image thumb.jpg
+python3 <base>/scripts/apply_video.py schedule --video-id <id> --publish-at 2027-02-02T00:00:00Z
 ```
+
+- `schedule` moves a scheduled video's publish time: only a video that is private with a `publishAt`
+  now; a public video is never made private, a private one without a time is never given one, and a
+  time that has passed is refused. It sends the whole settable status back with only the time
+  changed, re-reads it and checks the new time.
 
 - `meta.json` holds only the fields to set, out of `title`, `description`, `tags` (a list),
   `defaultLanguage`; lint it with `check_metadata.py` first. The script sends the whole snippet back

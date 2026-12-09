@@ -274,15 +274,27 @@ releases and their dates; Planning does not plan them.
   Planning's.
 - **One record per release.** `release:<Spec id>` (`records.py schema release`): date, time (local
   HH:MM in `profile:channel`'s `timezone`), title (the song, not the YouTube title), `pitch_ok`,
-  `pitch`, idea, status `held | committed | dropped`, `submitted_at`, `video_id`, `moves`. The date is a field, so
+  `pitch`, idea, status `held | committed | dropped`, `submitted_at`, `video_id`, `moves`, and what the
+  distributor's release page showed (`distributor_state`, `albumuuid`; a listing whose state the page
+  did not show is `unknown`, still listed, never released). The date is a field, so
   it can move; the key is the instance.
 - **Writing it.** The first write is `records.py write release … --if-absent`; every later change is
   `records.py update --key release:<Spec id> …`, which writes only if nobody changed it meanwhile
   and retries once. A lost condition exits 4: re-read and decide.
-- **Ensure the release.** Every step that needs the date reads the record first. None → it proposes
-  a date to the owner, writes the record, and goes on; another step writing it meanwhile (exit 4) →
-  it reads and uses that one. This is the one rule for every release, including one synced onto a
-  new revision half-way.
+- **Ensure the release.** Every step that needs the date reads the distributor first, then the
+  record. A release the distributor lists has the distributor's date: the record is written with it,
+  or updated with the earlier date in `moves`, held or committed alike. None, and the distributor
+  read and not listing it → it proposes a date to the owner, writes the record, and goes on; another
+  step writing it meanwhile (exit 4) → it reads and uses that one. While the distributor has not been
+  read for the release, no date is proposed. This is the one rule for every release, including one
+  synced onto a new revision half-way.
+- **Absence of a record is not absence.** No recipe concludes that a release is not published, not
+  scheduled or not submitted because no record says so: records began after the first releases, and
+  a run can fail after its external act. Only a read of the platform made by the recipe settles it;
+  until then the status is "not verified". A channel's uploads are matched to a release with
+  `records.py match-uploads` (the song's whole title: a title with other words is asked; only ids a record gives to another release or a mix
+  excluded, while an id a record names without any release stays a candidate and is asked; full or
+  Short by the song's own length, and anything much longer than the song asked).
 - **The date.** A release's date is occupied while it is active. Release dates are Fridays (music's
   global release day, and the day Spotify's Release Radar refreshes); the time is the project's
   `YOUTUBE_PUBLISH_TIME` (one setting for the publish hour of every recipe of the set). The owner confirms date and time where the recipe asks for it; on confirm the
@@ -295,7 +307,7 @@ releases and their dates; Planning does not plan them.
   re-timing anything.
 - **State.** `records.py state` gives `active`, `lapsed` (held, and its date has passed — an
   observation: the owner may come back to it at any time), `released` (committed, its date passed,
-  and a `publish` naming the release) or `dropped` (only the owner's stop). Nothing about a release
+  and a `publish` naming the release or `distributor_state` `live`) or `dropped` (only the owner's stop). Nothing about a release
   is inferred from elapsed time. A lapsed or dropped release occupies no date; a dropped release's
   take counts as dropped, a lapsed one's stays taken.
 - **Pitching.** Our rules, one computation (`records.py pitch-plan`), used both for what the

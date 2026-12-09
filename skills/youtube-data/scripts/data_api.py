@@ -183,7 +183,7 @@ def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
         # channels.list unit. A 404 falls back to asking.
         playlist = "UU" + channel_id[2:]
     since = parse_date(a.since, "--since") if a.since else None
-    items, token, asked = [], None, a.mine
+    items, token, asked, cut = [], None, a.mine, False
     while len(items) < a.max:
         params = {"part": "contentDetails", "playlistId": playlist, "maxResults": 50, "pageToken": token}
         try:
@@ -198,7 +198,8 @@ def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
             playlist = ch["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
             continue
         stop = False
-        for it in page.get("items", []):
+        page_items = page.get("items", [])
+        for n, it in enumerate(page_items):
             cd = it.get("contentDetails", {})
             published = cd.get("videoPublishedAt")
             if since and published and parse_date(published) < since:
@@ -206,12 +207,17 @@ def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
                 break
             items.append({"video_id": cd.get("videoId"), "published_at": published})
             if len(items) >= a.max:
+                cut = cut or n + 1 < len(page_items)
                 break
         token = page.get("nextPageToken")
         if stop or not token:
+            cut = cut or stop
             break
+    else:
+        cut = cut or bool(token)
+    # Whether this is the channel's whole list: a reader that needs every upload refuses a cut one.
     out: dict[str, Any] = {"ok": True, "channel_id": channel_id, "uploads_playlist": playlist,
-                           "items": items}
+                           "items": items, "truncated": cut, "max": a.max}
     if a.with_stats and items:
         out["videos"] = fetch_videos(client, [i["video_id"] for i in items])["videos"]
         out["as_of"] = datetime.now(timezone.utc).date().isoformat()
