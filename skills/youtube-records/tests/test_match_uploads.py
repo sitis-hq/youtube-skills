@@ -218,6 +218,26 @@ class Excluded(unittest.TestCase):
         out = match([video("dddddddddd3", "Neon Hearts – High drops Sat", 31)], recs)
         self.assertEqual((ids(out), out["excluded"]), ([], []))
 
+    def test_a_recorded_video_titled_as_another_release_is_asked(self):
+        # A record is stronger than a title, but not proof: an id written by an earlier wrong match or by
+        # hand would make the release's video out with no title check at all. A title that names another
+        # release of the recipe is the record and the title disagreeing, which the owner settles.
+        recs = [{"key": "publish:dddddddddd1", "data": {"video_id": "dddddddddd1", "release": SPEC}},
+                {"key": f"release:{OTHER}", "data": {"spec": OTHER, "title": "Paper Moon"}}]
+        out = match([video("dddddddddd1", "Neon Hearts – Paper Moon (Official Video)", 199)], recs)
+        got = out["candidates"][0]
+        self.assertEqual((got["class"], got.get("names_another_release")), ("ask", "Paper Moon"))
+
+    def test_a_video_recorded_for_two_releases_is_asked(self):
+        # Two records give the same video to two releases: whichever release scans first would take it
+        # with nothing to say the other is wrong.
+        recs = [{"key": "publish:dddddddddd1", "data": {"video_id": "dddddddddd1", "release": SPEC}},
+                {"key": "publish:dddddddddd1:x", "data": {"video_id": "dddddddddd1", "release": OTHER}}]
+        for title in ("Neon Hearts – Fly High (Official Video)", "Neon Hearts – High drops Sat"):
+            out = match([video("dddddddddd1", title, 199)], recs)
+            got = out["candidates"][0]
+            self.assertEqual((got["class"], got.get("also_recorded_by")), ("ask", ["publish:dddddddddd1:x"]), title)
+
     def test_a_video_uploaded_by_a_run_that_failed_after_the_upload_is_asked_never_hidden(self):
         # The shape of a release whose "Distribute video to YouTube" uploaded the full video and then
         # failed: the upload claim holds the id, and no publish record names the release.

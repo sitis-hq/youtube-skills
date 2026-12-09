@@ -993,12 +993,14 @@ UUID_PART = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 
 
 def _owned_ids(records_list: list[dict[str, Any]], release: str
-               ) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
-    """Ids the records give to another release or a mix (excluded), to this release (recorded), and to
-    no release at all (unattributed: a candidate that goes to the owner, never hidden)."""
+               ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, list[str]]]:
+    """Ids the records give to another release or a mix (excluded), to this release (recorded), to no
+    release at all (unattributed: a candidate that goes to the owner, never hidden), and this release's
+    that another record gives elsewhere too (contested: the keys that do)."""
     excluded: dict[str, str] = {}
     mine: dict[str, str] = {}
     unattributed: dict[str, str] = {}
+    elsewhere: dict[str, list[str]] = {}
     for entry in records_list:
         key = str(entry.get("key") or "")
         data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
@@ -1008,21 +1010,41 @@ def _owned_ids(records_list: list[dict[str, Any]], release: str
         if kind_name == "mix":
             for song in data.get("songs") or []:
                 if isinstance(song, dict) and song.get("video_id"):
-                    (mine if song.get("release") == release else excluded)[song["video_id"]] = key
+                    if song.get("release") == release:
+                        mine[song["video_id"]] = key
+                    else:
+                        excluded[song["video_id"]] = key
+                        elsewhere.setdefault(song["video_id"], []).append(key)
             if data.get("video_id"):
                 excluded[data["video_id"]] = key
+                elsewhere.setdefault(data["video_id"], []).append(key)
             continue
         named = {v for v in (data.get("release"), data.get("spec")) if isinstance(v, str) and v} | \
             {part for part in key.split(":") if UUID_PART.match(part)}
         target = mine if release in named else excluded if named else unattributed
         for vid in _video_ids(data):
             target[vid] = key
+            if target is excluded:
+                elsewhere.setdefault(vid, []).append(key)
+    contested = {vid: sorted(set(elsewhere[vid])) for vid in mine if vid in elsewhere}
     for vid in mine:
         excluded.pop(vid, None)
         unattributed.pop(vid, None)
     for vid in excluded:
         unattributed.pop(vid, None)
-    return excluded, mine, unattributed
+    return excluded, mine, unattributed, contested
+
+
+def _other_titles(records_list: list[dict[str, Any]], release: str) -> list[tuple[str, list[str]]]:
+    """The titles the records give the recipe's other releases (`release:<Spec id>` records)."""
+    out = []
+    for entry in records_list:
+        data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+        if str(entry.get("key") or "").startswith("release:") and data.get("spec") not in (None, release):
+            words = _tokens(str(data.get("title") or ""))
+            if words:
+                out.append((str(data["title"]), words))
+    return out
 
 
 def _status(v: dict[str, Any], now: datetime) -> str:
@@ -1057,7 +1079,8 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
         raise Refusal("--audio-seconds must be the song's length, above zero")
     noise = (set(UPLOAD_NOISE) | set(_tokens(performer or "")) | {t for w in ignore for t in _tokens(w)}) - set(song)
     at = datetime.fromisoformat((now or datetime.now(timezone.utc).isoformat()).replace("Z", "+00:00"))
-    excluded_ids, mine, unattributed = _owned_ids(records_list, release)
+    excluded_ids, mine, unattributed, contested = _owned_ids(records_list, release)
+    others = _other_titles(records_list, release)
     candidates, excluded = [], []
     singer = [t for t in _tokens(performer or "") if t not in song]
     n = len(song)
@@ -1096,7 +1119,13 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
             excluded.append({"video_id": vid, "title": v.get("title"), "owned_by": excluded_ids[vid]})
             continue
         seconds = v.get("duration_s")
-        if seconds is None or vid in unattributed or extra or split:
+        # A record is stronger evidence than a title, not proof: one written by an earlier wrong match or by
+        # hand would put a video out with no check at all. So a recorded video is asked when its title names
+        # another release of the recipe instead of this one, or when another record gives it elsewhere.
+        whole = _tokens(v.get("title") or "")
+        names_other = next((t for t, words in others if by_record and
+                            any(whole[i:i + len(words)] == words for i in range(len(whole) - len(words) + 1))), None)
+        if seconds is None or vid in unattributed or extra or split or names_other or vid in contested:
             cls = "ask"
         elif FULL_SHARE * audio_seconds <= seconds <= FULL_MAX_SHARE * audio_seconds:
             cls = "full"
@@ -1113,6 +1142,8 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
                            "recorded": mine.get(vid), **({"extra_words": extra} if extra else {}),
                            **({"split_by_separator": True} if split else {}),
                            **({"title_without_song": True} if by_record else {}),
+                           **({"names_another_release": names_other} if names_other else {}),
+                           **({"also_recorded_by": contested[vid]} if vid in contested else {}),
                            **({"owned_by_unattributed": unattributed[vid]} if vid in unattributed else {})})
     return {"title": title, "audio_seconds": audio_seconds, "release": release, "candidates": candidates,
             "excluded": excluded}

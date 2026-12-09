@@ -79,7 +79,7 @@ calls `ai-integration upsert-template-record` only for a valid record. Output is
   --uploads-file <data_api.py uploads --with-stats> --records-file <the records> --release <Spec id>
   [--performer <name>] [--ignore <genre word>]` → each upload whose title holds the song's words as
   whole contiguous words, and each one the records give this release whatever its title says
-  (`title_without_song`: a teaser titled in the channel's own words), classed `full` (80–125 % of the song), `short` (≤ 180 s and under half) or
+  (`title_without_song`: a teaser titled in the channel's own words; asked when its title names another release, `names_another_release`, and any recorded video another record also gives elsewhere is asked, `also_recorded_by`), classed `full` (80–125 % of the song), `short` (≤ 180 s and under half) or
   `ask` (between, longer, of unknown length, or a title with any word beyond the song's, named in
   `extra_words`). The channel's noise words, the performer's name and the `--ignore` words are dropped
   only beside the title, in a bracket, a tag or a segment after a separator ("Love (Official Video)",
