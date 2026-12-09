@@ -167,23 +167,16 @@ def cmd_channels(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
     return {"ok": True, "channels": [channel_row(i) for i in page.get("items", [])]}
 
 
-def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
-    if a.mine:
-        page = client.data_api("channels", {"part": "contentDetails", "mine": "true"})
-        items = page.get("items", [])
-        if not items:
-            raise Refusal("the connected account has no channel")
-        channel_id = items[0]["id"]
-        playlist = items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
-    else:
-        if not a.channel_id or not CHANNEL_ID.match(a.channel_id):
-            raise Refusal("pass --channel-id UC... (24 characters) or --mine")
-        channel_id = a.channel_id
-        # Every channel's uploads playlist is its id with UC replaced by UU; deriving it saves the
-        # channels.list unit. A 404 falls back to asking.
-        playlist = "UU" + channel_id[2:]
-    since = parse_date(a.since, "--since") if a.since else None
-    items, token, asked, cut = [], None, a.mine, False
+# How many times a pass of the uploads playlist is read when it lists a video twice: each pass costs a
+# unit per 50 uploads, and a playlist still moving after three reads is better reported than chased.
+UPLOAD_READS = 3
+
+
+def _uploads_pass(client: _yt.Client, a: argparse.Namespace, channel_id: str, playlist: str,
+                  since: Any, asked: bool) -> tuple[list[dict[str, Any]], bool, str, bool]:
+    """One pass over the uploads playlist, page by page; returns its items, whether it was cut, the
+    playlist it read and whether the channel was already asked for it."""
+    items, token, cut = [], None, False
     while len(items) < a.max:
         params = {"part": "contentDetails", "playlistId": playlist, "maxResults": 50, "pageToken": token}
         try:
@@ -215,9 +208,46 @@ def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
             break
     else:
         cut = cut or bool(token)
+    return items, cut, playlist, asked
+
+
+def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
+    if a.mine:
+        page = client.data_api("channels", {"part": "contentDetails", "mine": "true"})
+        items = page.get("items", [])
+        if not items:
+            raise Refusal("the connected account has no channel")
+        channel_id = items[0]["id"]
+        playlist = items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+    else:
+        if not a.channel_id or not CHANNEL_ID.match(a.channel_id):
+            raise Refusal("pass --channel-id UC... (24 characters) or --mine")
+        channel_id = a.channel_id
+        # Every channel's uploads playlist is its id with UC replaced by UU; deriving it saves the
+        # channels.list unit. A 404 falls back to asking.
+        playlist = "UU" + channel_id[2:]
+    since = parse_date(a.since, "--since") if a.since else None
+    asked = a.mine
+    for _ in range(UPLOAD_READS):
+        items, cut, playlist, asked = _uploads_pass(client, a, channel_id, playlist, since, asked)
+        seen: set[str] = set()
+        repeated = [i["video_id"] for i in items if i["video_id"] in seen or seen.add(i["video_id"])]
+        if not repeated:
+            break
+    out: dict[str, Any] = {"ok": True, "channel_id": channel_id, "uploads_playlist": playlist}
+    if repeated:
+        # YouTube's uploads playlist can reorder between two page requests: the dry scan of 2026-12-09
+        # saw page 2 start with a video page 1 held, and a video on neither page, though each page was
+        # asked with the token YouTube gave. A pass that repeats an id has skipped one, so after
+        # UPLOAD_READS such passes the list is not the whole channel, and says why.
+        once: set[str] = set()
+        items = [i for i in items if not (i["video_id"] in once or once.add(i["video_id"]))]
+        cut = True
+        out["repeated"] = sorted(set(repeated))
+        out["truncated_reason"] = (f"{UPLOAD_READS} reads of the uploads playlist each listed a video twice "
+                                   f"({', '.join(out['repeated'])}), so each skipped one; read it again later")
     # Whether this is the channel's whole list: a reader that needs every upload refuses a cut one.
-    out: dict[str, Any] = {"ok": True, "channel_id": channel_id, "uploads_playlist": playlist,
-                           "items": items, "truncated": cut, "max": a.max}
+    out.update({"items": items, "truncated": cut, "max": a.max})
     if a.with_stats and items:
         out["videos"] = fetch_videos(client, [i["video_id"] for i in items])["videos"]
         out["as_of"] = datetime.now(timezone.utc).date().isoformat()

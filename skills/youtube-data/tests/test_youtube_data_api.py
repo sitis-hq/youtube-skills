@@ -178,6 +178,45 @@ class Uploads(Patched):
         whole = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000"])
         self.assertEqual((len(whole["items"]), whole["truncated"]), (150, False))
 
+    # The dry scan of 2026-12-09: on two channels the uploads playlist's second page began with a video
+    # the first page already held, and one video was on neither page. The pages were asked with the
+    # tokens YouTube gave, so the playlist's order moved between the two requests: a pass that repeats
+    # an id has skipped one, and only a pass without repeats is the whole channel.
+    def shifting(self, passes_with_repeat: int):
+        """Two pages of 50 + 5; the first `passes_with_repeat` passes show the playlist's order moving."""
+        ids = [vid(i) for i in range(55)]
+        state = {"pass": 0}
+
+        def handler(m, path, q, b):
+            if not q.get("pageToken"):
+                state["pass"] += 1
+                return {"items": [{"contentDetails": {"videoId": i, "videoPublishedAt": "2026-10-20T00:00:00Z"}}
+                                  for i in ids[:50]], "nextPageToken": f"p{state['pass']}"}
+            self.assertEqual(q["pageToken"], f"p{state['pass']}")  # the token YouTube gave, as given
+            second = ids[50:]
+            if state["pass"] <= passes_with_repeat:
+                second = [ids[47]] + ids[51:]  # page 2 starts one back: ids[47] again, ids[50] on no page
+            return {"items": [{"contentDetails": {"videoId": i, "videoPublishedAt": "2026-10-01T00:00:00Z"}}
+                              for i in second]}
+        return handler, ids, state
+
+    def test_a_pass_that_repeats_an_id_is_read_again(self):
+        handler, ids, state = self.shifting(1)
+        fake = self.use(Fake(handler))
+        out = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000"])
+        self.assertEqual(([i["video_id"] for i in out["items"]], out["truncated"]), (ids, False))
+        self.assertEqual((state["pass"], len(fake.calls)), (2, 4))
+
+    def test_a_channel_whose_every_pass_repeats_an_id_is_truncated_with_the_reason(self):
+        handler, ids, state = self.shifting(99)
+        self.use(Fake(handler))
+        out = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000"])
+        self.assertEqual((out["truncated"], state["pass"]), (True, data_api.UPLOAD_READS))
+        self.assertEqual(out["repeated"], [ids[47]])
+        self.assertIn(ids[47], out["truncated_reason"])
+        got = [i["video_id"] for i in out["items"]]
+        self.assertEqual(len(got), len(set(got)))  # each id once: the repeat is said, not listed twice
+
 
 class Search(Patched):
     def test_budget_refuses_before_any_call(self):
