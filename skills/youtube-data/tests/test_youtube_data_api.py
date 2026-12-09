@@ -178,44 +178,80 @@ class Uploads(Patched):
         whole = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000"])
         self.assertEqual((len(whole["items"]), whole["truncated"]), (150, False))
 
-    # The dry scan of 2026-12-09: on two channels the uploads playlist's second page began with a video
-    # the first page already held, and one video was on neither page. The pages were asked with the
-    # tokens YouTube gave, so the playlist's order moved between the two requests: a pass that repeats
-    # an id has skipped one, and only a pass without repeats is the whole channel.
-    def shifting(self, passes_with_repeat: int):
-        """Two pages of 50 + 5; the first `passes_with_repeat` passes show the playlist's order moving."""
-        ids = [vid(i) for i in range(55)]
-        state = {"pass": 0}
+    # The dry scan of 2026-12-09: on both channels page 2 of the uploads playlist began with a video page 1
+    # already held, 3 to 5 places back, and one video was on neither page; each page was asked with the
+    # token YouTube gave. The fault sat exactly at the page boundary, the same way in both channels, so
+    # the model is structural: the same request answers the same way on every read.
+    def structural(self, n: int = 55, arriving: bool = False, unlisted: tuple[str, ...] = ()):
+        """The uploads playlist of `n` videos, newest first. A page after the first restarts 3–5 places back:
+        its first item repeats one already listed and the item at the boundary is on no page. With
+        `arriving`, a new upload lands on top before every pass, so no pass ever settles. The `unlisted`
+        are on the channel by id and on no page; vid(777) is another channel's."""
+        state = {"passes": 0, "videos": [vid(i) for i in range(n)], "next": 900}
 
         def handler(m, path, q, b):
-            if not q.get("pageToken"):
-                state["pass"] += 1
-                return {"items": [{"contentDetails": {"videoId": i, "videoPublishedAt": "2026-10-20T00:00:00Z"}}
-                                  for i in ids[:50]], "nextPageToken": f"p{state['pass']}"}
-            self.assertEqual(q["pageToken"], f"p{state['pass']}")  # the token YouTube gave, as given
-            second = ids[50:]
-            if state["pass"] <= passes_with_repeat:
-                second = [ids[47]] + ids[51:]  # page 2 starts one back: ids[47] again, ids[50] on no page
-            return {"items": [{"contentDetails": {"videoId": i, "videoPublishedAt": "2026-10-01T00:00:00Z"}}
-                              for i in second]}
-        return handler, ids, state
+            if path.endswith("/videos"):
+                return {"items": [{"id": i, "snippet": {"channelId": "UC" + ("b" if i != vid(777) else "c") * 22,
+                                                        "title": "t", "publishedAt": "2026-01-01T00:00:00Z"},
+                                   "status": {"privacyStatus": "public"}, "contentDetails": {"duration": "PT3M"}}
+                                  for i in q["id"].split(",") if i in state["videos"] or i in unlisted or i == vid(777)]}
+            size, start = int(q["maxResults"]), int(q.get("pageToken") or 0)
+            if start == 0:
+                state["passes"] += 1
+                if arriving:
+                    state["videos"].insert(0, vid(state["next"]))
+                    state["next"] += 1
+                page = state["videos"][:size]
+            else:
+                back = 3 + start % 3
+                page = [state["videos"][start - back]] + state["videos"][start + 1:start + size]
+            end = start + size
+            items = [{"contentDetails": {"videoId": i, "videoPublishedAt": f"2026-10-{30 - state['videos'].index(i) // 2:02d}T00:00:00Z"}}
+                     for i in page]
+            return {"items": items, **({"nextPageToken": str(end)} if end < len(state["videos"]) else {})}
+        return handler, state
 
-    def test_a_pass_that_repeats_an_id_is_read_again(self):
-        handler, ids, state = self.shifting(1)
+    def test_one_read_skips_the_boundary_video_and_shifted_page_sizes_find_it(self):
+        handler, state = self.structural()
         fake = self.use(Fake(handler))
         out = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000"])
-        self.assertEqual(([i["video_id"] for i in out["items"]], out["truncated"]), (ids, False))
-        self.assertEqual((state["pass"], len(fake.calls)), (2, 4))
+        got = [i["video_id"] for i in out["items"]]
+        self.assertEqual(sorted(got), sorted(state["videos"]))  # the union holds the video every read skips
+        self.assertEqual(len(got), len(set(got)))
+        self.assertFalse(out["truncated"])
+        # 50 skips index 50, 49 skips index 49 but lists 50; 47 adds nothing new, so the reads stop there.
+        self.assertEqual([(r["page_size"], r["pages"], r["units"], r["new"]) for r in out["reads"]],
+                         [(50, 2, 2, 54), (49, 2, 2, 1), (47, 2, 2, 0)])
+        self.assertEqual(out["quota"]["data_api_units"], 6)
+        self.assertEqual(len(fake.calls), 6)
 
-    def test_a_channel_whose_every_pass_repeats_an_id_is_truncated_with_the_reason(self):
-        handler, ids, state = self.shifting(99)
+    def test_a_list_still_growing_after_every_page_size_is_truncated_with_the_reason(self):
+        handler, state = self.structural(arriving=True)
         self.use(Fake(handler))
         out = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000"])
-        self.assertEqual((out["truncated"], state["pass"]), (True, data_api.UPLOAD_READS))
-        self.assertEqual(out["repeated"], [ids[47]])
-        self.assertIn(ids[47], out["truncated_reason"])
-        got = [i["video_id"] for i in out["items"]]
-        self.assertEqual(len(got), len(set(got)))  # each id once: the repeat is said, not listed twice
+        self.assertTrue(out["truncated"])
+        self.assertEqual(len(out["reads"]), len(data_api.PAGE_SIZES))
+        self.assertIn("added", out["truncated_reason"])
+
+    def test_a_list_cut_by_max_or_since_is_read_once(self):
+        handler, state = self.structural()
+        self.use(Fake(handler))
+        out = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "20"])
+        self.assertEqual((len(out["reads"]), out["truncated"]), (1, True))
+
+    def test_recorded_ids_missing_from_the_union_are_asked_by_id(self):
+        hidden = vid(500)
+        handler, state = self.structural(unlisted=(hidden,))
+        self.use(Fake(handler))
+        out = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000", "--with-stats",
+                             "--require-ids", f"{hidden},{vid(777)},{vid(888)},{vid(0)}"])
+        # vid(0) is in the union, so it is not asked; the others are, in one videos.list call.
+        self.assertEqual(out["required"], {"asked": [hidden, vid(777), vid(888)], "added": [hidden],
+                                           "other_channel": [vid(777)], "gone": [vid(888)]})
+        added = [i for i in out["items"] if i["video_id"] == hidden]
+        self.assertEqual(added, [{"video_id": hidden, "published_at": "2026-01-01T00:00:00Z", "found_by": "id"}])
+        self.assertIn(hidden, {v["video_id"] for v in out["videos"]})
+        self.assertFalse(out["truncated"])
 
 
 class Search(Patched):

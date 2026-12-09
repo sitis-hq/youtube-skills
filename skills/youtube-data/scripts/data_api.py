@@ -167,18 +167,22 @@ def cmd_channels(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
     return {"ok": True, "channels": [channel_row(i) for i in page.get("items", [])]}
 
 
-# How many times a pass of the uploads playlist is read when it lists a video twice: each pass costs a
-# unit per 50 uploads, and a playlist still moving after three reads is better reported than chased.
-UPLOAD_READS = 3
+# The page sizes of the uploads playlist's reads, one read each. YouTube's uploads playlist pages are not
+# consistent at their boundary: on both channels of the dry scan of 2026-12-09 page 2 restarted a few
+# places back, so it repeated a video page 1 held and no page listed the video at the boundary, the same
+# way on every read of the same request. A read with another page size moves every boundary, so a video
+# one read skips sits inside a page of the next. The reads stop once one adds nothing to the union; each
+# costs a unit per page (2 for a channel of 51 to 94 uploads).
+PAGE_SIZES = (50, 49, 47, 44, 40)
 
 
 def _uploads_pass(client: _yt.Client, a: argparse.Namespace, channel_id: str, playlist: str,
-                  since: Any, asked: bool) -> tuple[list[dict[str, Any]], bool, str, bool]:
-    """One pass over the uploads playlist, page by page; returns its items, whether it was cut, the
-    playlist it read and whether the channel was already asked for it."""
-    items, token, cut = [], None, False
+                  since: Any, asked: bool, size: int) -> tuple[list[dict[str, Any]], bool, str, bool, int]:
+    """One read of the uploads playlist, page by page; returns its items, whether it was cut, the
+    playlist it read, whether the channel was already asked for it, and the pages it took."""
+    items, token, cut, pages = [], None, False, 0
     while len(items) < a.max:
-        params = {"part": "contentDetails", "playlistId": playlist, "maxResults": 50, "pageToken": token}
+        params = {"part": "contentDetails", "playlistId": playlist, "maxResults": size, "pageToken": token}
         try:
             page = client.data_api("playlistItems", params)
         except Refusal as e:
@@ -190,6 +194,7 @@ def _uploads_pass(client: _yt.Client, a: argparse.Namespace, channel_id: str, pl
                 raise Refusal(f"channel {channel_id} not found") from None
             playlist = ch["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"]
             continue
+        pages += 1
         stop = False
         page_items = page.get("items", [])
         for n, it in enumerate(page_items):
@@ -208,7 +213,7 @@ def _uploads_pass(client: _yt.Client, a: argparse.Namespace, channel_id: str, pl
             break
     else:
         cut = cut or bool(token)
-    return items, cut, playlist, asked
+    return items, cut, playlist, asked, pages
 
 
 def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
@@ -227,25 +232,41 @@ def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
         # channels.list unit. A 404 falls back to asking.
         playlist = "UU" + channel_id[2:]
     since = parse_date(a.since, "--since") if a.since else None
-    asked = a.mine
-    for _ in range(UPLOAD_READS):
-        items, cut, playlist, asked = _uploads_pass(client, a, channel_id, playlist, since, asked)
-        seen: set[str] = set()
-        repeated = [i["video_id"] for i in items if i["video_id"] in seen or seen.add(i["video_id"])]
-        if not repeated:
+    asked, union, reads, settled = a.mine, {}, [], False
+    for size in PAGE_SIZES:
+        items, cut, playlist, asked, pages = _uploads_pass(client, a, channel_id, playlist, since, asked, size)
+        ids = [i["video_id"] for i in items]
+        new = 0
+        for i in items:
+            if i["video_id"] not in union:
+                union[i["video_id"]] = i
+                new += 1
+        reads.append({"page_size": size, "pages": pages, "units": pages, "listed": len(ids),
+                      "repeated": len(ids) - len(set(ids)), "new": new})
+        if cut:
+            break  # a list cut by --max or --since is not the whole channel whatever another read adds
+        if len(reads) > 1 and not new:
+            settled = True
             break
-    out: dict[str, Any] = {"ok": True, "channel_id": channel_id, "uploads_playlist": playlist}
-    if repeated:
-        # YouTube's uploads playlist can reorder between two page requests: the dry scan of 2026-12-09
-        # saw page 2 start with a video page 1 held, and a video on neither page, though each page was
-        # asked with the token YouTube gave. A pass that repeats an id has skipped one, so after
-        # UPLOAD_READS such passes the list is not the whole channel, and says why.
-        once: set[str] = set()
-        items = [i for i in items if not (i["video_id"] in once or once.add(i["video_id"]))]
-        cut = True
-        out["repeated"] = sorted(set(repeated))
-        out["truncated_reason"] = (f"{UPLOAD_READS} reads of the uploads playlist each listed a video twice "
-                                   f"({', '.join(out['repeated'])}), so each skipped one; read it again later")
+    out: dict[str, Any] = {"ok": True, "channel_id": channel_id, "uploads_playlist": playlist, "reads": reads}
+    if not cut and not settled:
+        out["truncated_reason"] = (f"the read with page size {reads[-1]['page_size']} still added "
+                                   f"{reads[-1]['new']} uploads, so the list did not settle in "
+                                   f"{len(reads)} reads; read it again later")
+    cut = cut or not settled
+    # Newest first, as the playlist lists them.
+    items = sorted(union.values(), key=lambda i: i.get("published_at") or "", reverse=True)
+    required = collect_ids(a.require_ids, None) if a.require_ids else []
+    asked_ids = [i for i in dict.fromkeys(required) if i not in union]
+    if asked_ids:
+        # Videos the reader knows of (its records) that no read listed: asked by id, 1 unit per 50. One on
+        # this channel is added; the reader decides what one gone or on another channel means.
+        rows = {v["video_id"]: v for v in fetch_videos(client, asked_ids)["videos"]}
+        added = [i for i in asked_ids if i in rows and rows[i].get("channel_id") == channel_id]
+        items += [{"video_id": i, "published_at": rows[i].get("published_at"), "found_by": "id"} for i in added]
+        out["required"] = {"asked": asked_ids, "added": added,
+                           "other_channel": [i for i in asked_ids if i in rows and i not in added],
+                           "gone": [i for i in asked_ids if i not in rows]}
     # Whether this is the channel's whole list: a reader that needs every upload refuses a cut one.
     out.update({"items": items, "truncated": cut, "max": a.max})
     if a.with_stats and items:
@@ -305,6 +326,8 @@ def parser() -> argparse.ArgumentParser:
     u.add_argument("--max", type=int, default=50, help="at most this many videos (default 50)")
     u.add_argument("--since", help="stop at videos published before this date")
     u.add_argument("--with-stats", action="store_true", help="also read their stats (videos.list)")
+    u.add_argument("--require-ids", action="append",
+                   help="video ids the list must hold (comma-separated): any no read listed is asked by id")
 
     s = sub.add_parser("search", help="search.list, 100 units a page of up to 50")
     s.add_argument("--q", required=True, help="the query")
