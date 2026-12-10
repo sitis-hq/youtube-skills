@@ -29,9 +29,12 @@ ANALYTICS_API = "https://youtubeanalytics.googleapis.com/v2/reports"
 REPORTING_API = "https://youtubereporting.googleapis.com/v1/"
 
 # Data API v3 cost in quota units per call, from
-# https://developers.google.com/youtube/v3/determine_quota_cost (read 2026-11-04).
+# https://developers.google.com/youtube/v3/determine_quota_cost (updated 2026-12-03, read 2026-12-10).
 # The default project quota is 10,000 units a day. The Analytics and Reporting APIs do not draw on it.
-UNITS = {"videos": 1, "channels": 1, "playlistItems": 1, "search": 100, "commentThreads": 1}
+UNITS = {"videos": 1, "channels": 1, "playlistItems": 1, "commentThreads": 1}
+# Methods with a bucket of their own, counted in calls: search.list has 100 calls a day, 1 per call, and
+# draws nothing from the 10,000 units (the API's revision history, June 1, 2026).
+OWN_BUCKET = {"search": 100}
 
 
 def run_command(argv: list[str]) -> tuple[int, str, str]:
@@ -130,16 +133,21 @@ class Client:
 
     def data_api(self, resource: str, params: dict[str, Any]) -> dict[str, Any]:
         self._auth()  # no token, no call: nothing is spent and nothing should be counted
-        units = UNITS.get(resource, 1)
-        self.units += units
         self.calls[resource] = self.calls.get(resource, 0) + 1
-        note(f"[quota] {resource}.list +{units} unit(s), {self.units} this run")
+        if resource in OWN_BUCKET:
+            note(f"[quota] {resource}.list +1 call of its own {OWN_BUCKET[resource]} a day, "
+                 f"{self.calls[resource]} this run")
+        else:
+            units = UNITS.get(resource, 1)
+            self.units += units
+            note(f"[quota] {resource}.list +{units} unit(s), {self.units} this run")
         return self.request("GET", DATA_API + resource, params)
 
     def quota(self) -> dict[str, Any]:
-        return {"data_api_units": self.units, "calls": dict(self.calls),
-                "note": "Data API units; the default daily quota is 10,000. Analytics and "
-                        "Reporting API calls are not counted against it."}
+        return {"data_api_units": self.units, "search_calls": self.calls.get("search", 0),
+                "calls": dict(self.calls),
+                "note": "Data API units, of 10,000 a day; search.list is counted apart, in calls of its own "
+                        "100 a day. Analytics and Reporting API calls are not counted against either."}
 
 
 def batches(items: list[str], size: int) -> list[list[str]]:

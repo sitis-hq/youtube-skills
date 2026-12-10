@@ -22,7 +22,7 @@ the owner connects YouTube on the project's credentials page — ask them.
 | Stats, title, duration, privacy and processing status of videos (a dated snapshot; scheduled time to the owner) | `data_api.py videos --id ID,ID --ids-file F` | 1 unit / 50 videos |
 | Channel facts: subscribers, video count, created, uploads playlist, whether uploads over 15 minutes are allowed (own channel) | `data_api.py channels --id UC... \| --handle @x \| --mine` | 1 unit |
 | A channel's latest uploads, with stats; `truncated` says whether the list stops before the channel's first upload (`--max` or `--since`) or did not settle (`truncated_reason`). A whole read is repeated with page sizes 50, 49, 47, 44, 40 until one adds nothing, because the playlist skips a video at a page boundary; the list is the union, and `reads` gives each read's units. `--require-ids` asks by id for known videos no read listed (`required`: added, other_channel, gone) | `data_api.py uploads --channel-id UC... --max 20 --with-stats` | 1 unit / page per read (a whole list: 2 reads at least) + videos |
-| Search | `data_api.py search --q "..." --published-after D --order viewCount` | **100 units a page**; refused over `--budget` (200) |
+| Search | `data_api.py search --q "..." --published-after D --order viewCount` | **1 call a page from search's own bucket of 100 a day**; refused over `--budget` (2 calls) |
 | Per-video views, watch time, AVD, APV, subscribers, for own videos | `analytics.py video-metrics --id ... --start D --end D` | Analytics quota |
 | Channel totals, by day or month | `analytics.py channel --start D --end D [--by day]` | Analytics quota |
 | Traffic sources | `analytics.py traffic [--id ...] --start D --end D` | Analytics quota |
@@ -40,9 +40,10 @@ the owner connects YouTube on the project's credentials page — ask them.
 
 ## Rules
 
-- **Quota.** The Data API gives 10,000 units a day per Google project. Every answer carries
-  `quota.data_api_units`; say the total in the step's summary. Prefer `uploads` + `videos`
-  (1 unit per 50) to `search` (100 per page); search only to discover, never to re-read what you know.
+- **Quota.** The Data API gives 10,000 units a day per Google project; `search.list` has a bucket of its
+  own, 100 calls a day for the whole project. Every answer carries `quota.data_api_units` and
+  `quota.search_calls`; say both in the step's summary. Prefer `uploads` + `videos` (1 unit per 50) to
+  `search`; search only to discover, never to re-read what you know.
 - **Search returns no view counts**: pass its ids to `videos`.
 - **Absent is not zero**: `missing` (deleted or private videos), `no_rows` (no views in the
   period), `likes: null` (hidden). Report them; do not fill them in.

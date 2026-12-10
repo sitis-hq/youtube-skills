@@ -255,17 +255,19 @@ class Uploads(Patched):
 
 
 class Search(Patched):
+    # The quota cost page (updated 2026-12-03): search.list has its own bucket of 100 calls a day, 1 per
+    # call, apart from the 10,000 units of every other read.
     def test_budget_refuses_before_any_call(self):
         fake = self.use(Fake(lambda *a: {}))
         code, out = self.run_main(data_api.main, ["search", "--q", "lofi", "--pages", "3"])
         self.assertEqual(code, 2)
-        self.assertIn("100 units", json.loads(out)["error"])
+        self.assertIn("100 a day", json.loads(out)["error"])
         self.assertEqual(fake.calls, [])
 
-    def test_one_page_costs_100(self):
+    def test_a_page_is_one_call_from_searchs_own_bucket(self):
         self.use(Fake(lambda m, p, q, b: {"items": [{"id": {"videoId": vid(1)}, "snippet": {"title": "x"}}]}))
         out = data_api.main(["search", "--q", "lofi", "--published-after", "2026-10-01"])
-        self.assertEqual(out["quota"]["data_api_units"], 100)
+        self.assertEqual((out["quota"]["data_api_units"], out["quota"]["search_calls"]), (0, 1))
         self.assertEqual(out["results"][0]["video_id"], vid(1))
 
 

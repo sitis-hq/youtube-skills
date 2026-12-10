@@ -5,9 +5,10 @@
   data_api.py channels --id UC... | --handle @name | --mine   channel facts, uploads playlist, long uploads
   data_api.py uploads  --channel-id UC... | --mine [--max N] [--since DATE] [--with-stats]
   data_api.py search   --q TEXT [--published-after DATE] [--order viewCount] [--pages 1]
-                       100 units a page; refused beyond --budget
+                       1 call a page from search's own 100 a day; refused beyond --budget
 
-Every answer carries `quota.data_api_units`, the units this call spent. The output of `videos` is a
+Every answer carries `quota.data_api_units`, the units this call spent, and `quota.search_calls`, the
+calls it took from search.list's own bucket. The output of `videos` is a
 dated snapshot (`as_of`), the input youtube-metrics' velocity.py and candidates.py read.
 """
 
@@ -276,11 +277,10 @@ def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
 
 
 def cmd_search(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
-    cost = _yt.UNITS["search"] * a.pages
-    if cost > a.budget:
-        raise Refusal(f"{a.pages} page(s) of search cost {cost} units, over --budget {a.budget}; "
-                      "search.list is 100 units a page against 1 for videos.list — narrow the query "
-                      "or raise the budget on purpose")
+    if a.pages > a.budget:
+        raise Refusal(f"{a.pages} page(s) of search are {a.pages} calls, over --budget {a.budget}; search.list "
+                      f"has its own bucket of {_yt.OWN_BUCKET['search']} a day for the whole project — narrow "
+                      "the query or raise the budget on purpose")
     params: dict[str, Any] = {
         "part": "snippet", "type": "video", "q": a.q, "order": a.order, "maxResults": 50,
         "regionCode": a.region, "relevanceLanguage": a.language, "videoDuration": a.duration,
@@ -329,7 +329,7 @@ def parser() -> argparse.ArgumentParser:
     u.add_argument("--require-ids", action="append",
                    help="video ids the list must hold (comma-separated): any no read listed is asked by id")
 
-    s = sub.add_parser("search", help="search.list, 100 units a page of up to 50")
+    s = sub.add_parser("search", help="search.list, 1 call of its own 100 a day per page of up to 50")
     s.add_argument("--q", required=True, help="the query")
     s.add_argument("--order", default="relevance", choices=["date", "rating", "relevance", "title", "viewCount"])
     s.add_argument("--published-after")
@@ -340,7 +340,7 @@ def parser() -> argparse.ArgumentParser:
                    help="short <4 min, medium 4-20, long >20")
     s.add_argument("--channel-id")
     s.add_argument("--pages", type=int, default=1, help="pages of 50 (default 1)")
-    s.add_argument("--budget", type=int, default=200, help="most units this call may spend (default 200)")
+    s.add_argument("--budget", type=int, default=2, help="most search.list calls this may take (default 2)")
     return p
 
 
