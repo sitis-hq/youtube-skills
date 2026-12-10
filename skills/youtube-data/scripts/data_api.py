@@ -4,6 +4,7 @@
   data_api.py videos   --id ID [--id ID ...] | --ids-file F   stats, snippet, duration, privacy (1 unit / 50)
   data_api.py channels --id UC... | --handle @name | --mine   channel facts, uploads playlist, long uploads
   data_api.py uploads  --channel-id UC... | --mine [--max N] [--since DATE] [--with-stats]
+                       the playlist; when short of the channel's public count, the owner's search
   data_api.py search   --q TEXT [--published-after DATE] [--order viewCount] [--pages 1]
                        1 call a page from search's own 100 a day; refused beyond --budget
 
@@ -168,22 +169,13 @@ def cmd_channels(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
     return {"ok": True, "channels": [channel_row(i) for i in page.get("items", [])]}
 
 
-# The page sizes of the uploads playlist's reads, one read each. YouTube's uploads playlist pages are not
-# consistent at their boundary: on both channels of the dry scan of 2026-12-09 page 2 restarted a few
-# places back, so it repeated a video page 1 held and no page listed the video at the boundary, the same
-# way on every read of the same request. A read with another page size moves every boundary, so a video
-# one read skips sits inside a page of the next. The reads stop once one adds nothing to the union; each
-# costs a unit per page (2 for a channel of 51 to 94 uploads).
-PAGE_SIZES = (50, 49, 47, 44, 40)
-
-
 def _uploads_pass(client: _yt.Client, a: argparse.Namespace, channel_id: str, playlist: str,
-                  since: Any, asked: bool, size: int) -> tuple[list[dict[str, Any]], bool, str, bool, int]:
+                  since: Any, asked: bool) -> tuple[list[dict[str, Any]], bool, str, bool, int]:
     """One read of the uploads playlist, page by page; returns its items, whether it was cut, the
     playlist it read, whether the channel was already asked for it, and the pages it took."""
     items, token, cut, pages = [], None, False, 0
     while len(items) < a.max:
-        params = {"part": "contentDetails", "playlistId": playlist, "maxResults": size, "pageToken": token}
+        params = {"part": "contentDetails", "playlistId": playlist, "maxResults": 50, "pageToken": token}
         try:
             page = client.data_api("playlistItems", params)
         except Refusal as e:
@@ -217,14 +209,35 @@ def _uploads_pass(client: _yt.Client, a: argparse.Namespace, channel_id: str, pl
     return items, cut, playlist, asked, pages
 
 
+def _owner_search(client: _yt.Client, budget: int) -> tuple[list[dict[str, Any]], int, bool]:
+    """Every video of the connected channel by search.list with forMine, page by page; returns the items,
+    the calls it took and whether pages were left when the budget ran out."""
+    found, token, calls = [], None, 0
+    while True:
+        if calls >= budget:
+            return found, calls, True
+        page = client.data_api("search", {"part": "snippet", "forMine": "true", "type": "video",
+                                          "maxResults": 50, "pageToken": token})
+        calls += 1
+        for it in page.get("items", []):
+            v = it.get("id", {}).get("videoId")
+            if v:
+                found.append({"video_id": v, "published_at": it.get("snippet", {}).get("publishedAt")})
+        token = page.get("nextPageToken")
+        if not token:
+            return found, calls, False
+
+
 def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
+    stated = None
     if a.mine:
-        page = client.data_api("channels", {"part": "contentDetails", "mine": "true"})
+        page = client.data_api("channels", {"part": "contentDetails,statistics", "mine": "true"})
         items = page.get("items", [])
         if not items:
             raise Refusal("the connected account has no channel")
         channel_id = items[0]["id"]
         playlist = items[0]["contentDetails"]["relatedPlaylists"]["uploads"]
+        stated = _int(items[0].get("statistics", {}).get("videoCount"))
     else:
         if not a.channel_id or not CHANNEL_ID.match(a.channel_id):
             raise Refusal("pass --channel-id UC... (24 characters) or --mine")
@@ -233,45 +246,81 @@ def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
         # channels.list unit. A 404 falls back to asking.
         playlist = "UU" + channel_id[2:]
     since = parse_date(a.since, "--since") if a.since else None
-    asked, union, reads, settled = a.mine, {}, [], False
-    for size in PAGE_SIZES:
-        items, cut, playlist, asked, pages = _uploads_pass(client, a, channel_id, playlist, since, asked, size)
-        ids = [i["video_id"] for i in items]
-        new = 0
-        for i in items:
-            if i["video_id"] not in union:
-                union[i["video_id"]] = i
-                new += 1
-        reads.append({"page_size": size, "pages": pages, "units": pages, "listed": len(ids),
-                      "repeated": len(ids) - len(set(ids)), "new": new})
-        if cut:
-            break  # a list cut by --max or --since is not the whole channel whatever another read adds
-        if len(reads) > 1 and not new:
-            settled = True
-            break
-    out: dict[str, Any] = {"ok": True, "channel_id": channel_id, "uploads_playlist": playlist, "reads": reads}
-    if not cut and not settled:
-        out["truncated_reason"] = (f"the read with page size {reads[-1]['page_size']} still added "
-                                   f"{reads[-1]['new']} uploads, so the list did not settle in "
-                                   f"{len(reads)} reads; read it again later")
-    cut = cut or not settled
+    # Source 1, the uploads playlist, read once. Its pages are not consistent at their boundary (the dry
+    # scans of 2026-12-09 and 2026-12-10: page 2 restarted a few places back and a public video was on no
+    # page, on both channels, at every page size tried), so it can be short however it is read.
+    listed, cut, playlist, _, pages = _uploads_pass(client, a, channel_id, playlist, since, a.mine)
+    union: dict[str, dict[str, Any]] = {}
+    for i in listed:
+        union.setdefault(i["video_id"], i)
+    sources: dict[str, Any] = {"playlist": {"pages": pages, "units": pages, "listed": len(listed),
+                                            "repeated": len(listed) - len(union), "distinct": len(union)}}
+    out: dict[str, Any] = {"ok": True, "channel_id": channel_id, "uploads_playlist": playlist, "sources": sources}
+    rows: dict[str, dict[str, Any]] = {}
+    reason = None
+    if not cut:
+        # The bound: the channel states its public videos (videoCount counts public ones only, even to the
+        # owner: the API's revision history), so a whole list holds at least that many public ones.
+        if stated is None:
+            ch = client.data_api("channels", {"part": "statistics", "id": channel_id}).get("items", [])
+            stated = _int(ch[0].get("statistics", {}).get("videoCount")) if ch else None
+        rows = {v["video_id"]: v for v in fetch_videos(client, list(union))["videos"]}
+
+        def public() -> int:
+            return sum(1 for v in union if rows.get(v, {}).get("privacy") == "public")
+
+        if stated is not None and public() < stated:
+            if a.mine:
+                # Source 2, only when the list is short: the owner's search (forMine), which reads the
+                # search index, not the playlist. Each id it adds is confirmed by videos.list: this
+                # channel's, with its status and duration.
+                found, calls, left = _owner_search(client, a.search_budget)
+                new = [i for i in dict.fromkeys(f["video_id"] for f in found) if i not in union]
+                rows.update({v["video_id"]: v for v in fetch_videos(client, new)["videos"]} if new else {})
+                added = [i for i in new if rows.get(i, {}).get("channel_id") == channel_id]
+                when = {f["video_id"]: f["published_at"] for f in found}
+                for i in added:
+                    union[i] = {"video_id": i, "published_at": rows[i].get("published_at") or when.get(i),
+                                "found_by": "search"}
+                sources["search"] = {"calls": calls, "listed": len(found), "added": added,
+                                     "other_channel": [i for i in new if i in rows and i not in added],
+                                     "gone": [i for i in new if i not in rows]}
+                if public() < stated:
+                    reason = (f"the playlist and the owner's search hold {public()} public of the {stated} "
+                              "public videos the channel states")
+                    if left:
+                        reason += f"; the search stopped at --search-budget {a.search_budget} with pages left"
+            else:
+                reason = (f"the playlist holds {public()} public of the {stated} public videos the channel "
+                          "states, and only the owner's search (--mine) can complete it")
+        elif stated is None:
+            reason = "the channel's count of public videos was not read, so the list is not proven whole"
+        out.update({"public": public(), "stated_public": stated})
+    if reason:
+        out["truncated_reason"] = reason
+    cut = cut or reason is not None
     # Newest first, as the playlist lists them.
     items = sorted(union.values(), key=lambda i: i.get("published_at") or "", reverse=True)
     required = collect_ids(a.require_ids, None) if a.require_ids else []
     asked_ids = [i for i in dict.fromkeys(required) if i not in union]
     if asked_ids:
-        # Videos the reader knows of (its records) that no read listed: asked by id, 1 unit per 50. One on
-        # this channel is added; the reader decides what one gone or on another channel means.
-        rows = {v["video_id"]: v for v in fetch_videos(client, asked_ids)["videos"]}
-        added = [i for i in asked_ids if i in rows and rows[i].get("channel_id") == channel_id]
-        items += [{"video_id": i, "published_at": rows[i].get("published_at"), "found_by": "id"} for i in added]
+        # Videos the reader knows of (its records) that neither source listed: asked by id, 1 unit per 50.
+        # One on this channel is added; the reader decides what one gone or on another channel means.
+        got = {v["video_id"]: v for v in fetch_videos(client, asked_ids)["videos"]}
+        rows.update(got)
+        added = [i for i in asked_ids if i in got and got[i].get("channel_id") == channel_id]
+        items += [{"video_id": i, "published_at": got[i].get("published_at"), "found_by": "id"} for i in added]
         out["required"] = {"asked": asked_ids, "added": added,
-                           "other_channel": [i for i in asked_ids if i in rows and i not in added],
-                           "gone": [i for i in asked_ids if i not in rows]}
+                           "other_channel": [i for i in asked_ids if i in got and i not in added],
+                           "gone": [i for i in asked_ids if i not in got]}
     # Whether this is the channel's whole list: a reader that needs every upload refuses a cut one.
     out.update({"items": items, "truncated": cut, "max": a.max})
     if a.with_stats and items:
-        out["videos"] = fetch_videos(client, [i["video_id"] for i in items])["videos"]
+        # The statuses read for the bound are these videos' rows already; only the rest are asked.
+        rest = [i["video_id"] for i in items if i["video_id"] not in rows]
+        if rest:
+            rows.update({v["video_id"]: v for v in fetch_videos(client, rest)["videos"]})
+        out["videos"] = [rows[i["video_id"]] for i in items if i["video_id"] in rows]
         out["as_of"] = datetime.now(timezone.utc).date().isoformat()
     return out
 
@@ -327,7 +376,10 @@ def parser() -> argparse.ArgumentParser:
     u.add_argument("--since", help="stop at videos published before this date")
     u.add_argument("--with-stats", action="store_true", help="also read their stats (videos.list)")
     u.add_argument("--require-ids", action="append",
-                   help="video ids the list must hold (comma-separated): any no read listed is asked by id")
+                   help="video ids the list must hold (comma-separated): any neither source listed is asked by id")
+    u.add_argument("--search-budget", type=int, default=10,
+                   help="most search.list calls the owner's search may take when the list is short "
+                        "(default 10, 500 videos; search has its own 100 calls a day)")
 
     s = sub.add_parser("search", help="search.list, 1 call of its own 100 a day per page of up to 50")
     s.add_argument("--q", required=True, help="the query")

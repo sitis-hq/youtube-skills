@@ -164,6 +164,11 @@ class Uploads(Patched):
 
     def test_a_list_cut_at_max_says_it_is_truncated_and_a_whole_one_says_it_is_not(self):
         def handler(m, path, q, b):
+            if path.endswith("/channels"):
+                return {"items": [{"id": "UC" + "b" * 22, "statistics": {"videoCount": "150"}}]}
+            if path.endswith("/videos"):
+                return {"items": [{"id": i, "snippet": {"channelId": "UC" + "b" * 22},
+                                   "status": {"privacyStatus": "public"}} for i in q["id"].split(",")]}
             page = int(q.get("pageToken") or 0)
             items = [{"contentDetails": {"videoId": vid(page * 50 + i), "videoPublishedAt": "2026-10-20T00:00:00Z"}}
                      for i in range(50)]
@@ -176,31 +181,42 @@ class Uploads(Patched):
         self.assertEqual((len(cut["items"]), cut["truncated"]), (100, True))  # a third page was left
         self.use(Fake(handler))
         whole = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000"])
-        self.assertEqual((len(whole["items"]), whole["truncated"]), (150, False))
+        self.assertEqual((len(whole["items"]), whole["truncated"], whole["public"], whole["stated_public"]),
+                         (150, False, 150, 150))
 
-    # The dry scan of 2026-12-09: on both channels page 2 of the uploads playlist began with a video page 1
-    # already held, 3 to 5 places back, and one video was on neither page; each page was asked with the
-    # token YouTube gave. The fault sat exactly at the page boundary, the same way in both channels, so
-    # the model is structural: the same request answers the same way on every read.
-    def structural(self, n: int = 55, arriving: bool = False, unlisted: tuple[str, ...] = ()):
+    # The dry scans of 2026-12-09 and 2026-12-10: on both channels page 2 of the uploads playlist began with
+    # a video page 1 already held, 3 to 5 places back, and one public video was on neither page (the owner
+    # opened it signed out); reads with other page sizes, unioned, did not find it either. The model is
+    # structural: the same request answers the same way on every read.
+    def structural(self, n: int = 55, unlisted: tuple[str, ...] = (), search_misses: tuple[str, ...] = (),
+                   private: tuple[str, ...] = ()):
         """The uploads playlist of `n` videos, newest first. A page after the first restarts 3–5 places back:
-        its first item repeats one already listed and the item at the boundary is on no page. With
-        `arriving`, a new upload lands on top before every pass, so no pass ever settles. The `unlisted`
-        are on the channel by id and on no page; vid(777) is another channel's."""
-        state = {"passes": 0, "videos": [vid(i) for i in range(n)], "next": 900}
+        its first item repeats one already listed and the item at the boundary is on no page. The channel
+        states its public videos (all but `private`). The owner's search (forMine) lists every video but
+        `search_misses`. The `unlisted` are on the channel by id and on no page or search; vid(777) is
+        another channel's, and the owner's search lists it too."""
+        state = {"videos": [vid(i) for i in range(n)]}
+        mine = "UC" + "b" * 22
 
         def handler(m, path, q, b):
+            if path.endswith("/channels"):
+                return {"items": [{"id": mine, "contentDetails": {"relatedPlaylists": {"uploads": "UU" + "b" * 22}},
+                                   "statistics": {"videoCount": str(n - len(private))}}]}
             if path.endswith("/videos"):
                 return {"items": [{"id": i, "snippet": {"channelId": "UC" + ("b" if i != vid(777) else "c") * 22,
                                                         "title": "t", "publishedAt": "2026-01-01T00:00:00Z"},
-                                   "status": {"privacyStatus": "public"}, "contentDetails": {"duration": "PT3M"}}
+                                   "status": {"privacyStatus": "private" if i in private else "public"},
+                                   "contentDetails": {"duration": "PT3M"}}
                                   for i in q["id"].split(",") if i in state["videos"] or i in unlisted or i == vid(777)]}
+            if path.endswith("/search"):
+                found = [i for i in state["videos"] if i not in search_misses] + [vid(777)]
+                at = int(q.get("pageToken") or 0)
+                page = found[at:at + int(q["maxResults"])]
+                return {"items": [{"id": {"kind": "youtube#video", "videoId": i},
+                                   "snippet": {"channelId": mine, "publishedAt": "2026-01-01T00:00:00Z"}} for i in page],
+                        **({"nextPageToken": str(at + 50)} if at + 50 < len(found) else {})}
             size, start = int(q["maxResults"]), int(q.get("pageToken") or 0)
             if start == 0:
-                state["passes"] += 1
-                if arriving:
-                    state["videos"].insert(0, vid(state["next"]))
-                    state["next"] += 1
                 page = state["videos"][:size]
             else:
                 back = 3 + start % 3
@@ -211,41 +227,86 @@ class Uploads(Patched):
             return {"items": items, **({"nextPageToken": str(end)} if end < len(state["videos"]) else {})}
         return handler, state
 
-    def test_one_read_skips_the_boundary_video_and_shifted_page_sizes_find_it(self):
+    def paths(self, fake):
+        return [c[1].rsplit("/", 1)[1] for c in fake.calls]
+
+    def test_a_short_list_is_completed_by_the_owners_search_and_each_added_video_confirmed(self):
+        handler, state = self.structural()
+        fake = self.use(Fake(handler))
+        out = data_api.main(["uploads", "--mine", "--max", "5000"])
+        got = [i["video_id"] for i in out["items"]]
+        self.assertEqual(sorted(got), sorted(state["videos"]))  # the video at the boundary, found by search
+        self.assertEqual(len(got), len(set(got)))
+        self.assertEqual([i for i in out["items"] if i.get("found_by") == "search"],
+                         [{"video_id": vid(50), "published_at": "2026-01-01T00:00:00Z", "found_by": "search"}])
+        self.assertEqual((out["truncated"], out["public"], out["stated_public"]), (False, 55, 55))
+        self.assertEqual(out["sources"]["playlist"], {"pages": 2, "units": 2, "listed": 55, "repeated": 1, "distinct": 54})
+        # Another channel's video in the answer is confirmed and left out, never added.
+        self.assertEqual(out["sources"]["search"], {"calls": 2, "listed": 56, "added": [vid(50)],
+                                                    "other_channel": [vid(777)], "gone": []})
+        searches = [c[2] for c in fake.calls if c[1].endswith("/search")]
+        self.assertEqual({(q["forMine"], q["type"], q["maxResults"], q["part"]) for q in searches},
+                         {("true", "video", "50", "snippet")})
+        # One playlist read at one page size: no read with another size.
+        self.assertEqual({c[2]["maxResults"] for c in fake.calls if c[1].endswith("/playlistItems")}, {"50"})
+        self.assertNotIn("PAGE_SIZES", dir(data_api))
+        # Units: channels 1, playlist 2, the 54 listed's statuses 2, the search's 2 new ids 1; search: 2 calls.
+        self.assertEqual((out["quota"]["data_api_units"], out["quota"]["search_calls"]), (6, 2))
+
+    def test_a_list_as_long_as_the_channel_states_is_not_searched(self):
+        handler, state = self.structural(n=40)
+        fake = self.use(Fake(handler))
+        out = data_api.main(["uploads", "--mine", "--max", "5000"])
+        self.assertNotIn("search", self.paths(fake))
+        self.assertEqual((out["truncated"], out["public"], out["stated_public"], len(out["items"])),
+                         (False, 40, 40, 40))
+        self.assertNotIn("search", out["sources"])
+
+    def test_private_videos_the_playlist_lists_do_not_count_toward_the_public_bound(self):
+        handler, state = self.structural(private=(vid(3),))
+        fake = self.use(Fake(handler))
+        out = data_api.main(["uploads", "--mine", "--max", "5000"])
+        # 54 listed, one of them private: 53 public of 54 stated, so the search runs and finds vid(50).
+        self.assertIn("search", self.paths(fake))
+        self.assertEqual((out["truncated"], out["public"], out["stated_public"]), (False, 54, 54))
+
+    def test_a_list_still_short_after_the_search_is_truncated_with_the_reason(self):
+        handler, state = self.structural(search_misses=(vid(50),))
+        self.use(Fake(handler))
+        out = data_api.main(["uploads", "--mine", "--max", "5000"])
+        self.assertEqual((out["truncated"], out["public"], out["stated_public"]), (True, 54, 55))
+        self.assertIn("54 public of the 55", out["truncated_reason"])
+
+    def test_another_channels_short_list_is_truncated_since_only_the_owner_can_search_his_own(self):
         handler, state = self.structural()
         fake = self.use(Fake(handler))
         out = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000"])
-        got = [i["video_id"] for i in out["items"]]
-        self.assertEqual(sorted(got), sorted(state["videos"]))  # the union holds the video every read skips
-        self.assertEqual(len(got), len(set(got)))
-        self.assertFalse(out["truncated"])
-        # 50 skips index 50, 49 skips index 49 but lists 50; 47 adds nothing new, so the reads stop there.
-        self.assertEqual([(r["page_size"], r["pages"], r["units"], r["new"]) for r in out["reads"]],
-                         [(50, 2, 2, 54), (49, 2, 2, 1), (47, 2, 2, 0)])
-        self.assertEqual(out["quota"]["data_api_units"], 6)
-        self.assertEqual(len(fake.calls), 6)
-
-    def test_a_list_still_growing_after_every_page_size_is_truncated_with_the_reason(self):
-        handler, state = self.structural(arriving=True)
-        self.use(Fake(handler))
-        out = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000"])
+        self.assertNotIn("search", self.paths(fake))
         self.assertTrue(out["truncated"])
-        self.assertEqual(len(out["reads"]), len(data_api.PAGE_SIZES))
-        self.assertIn("added", out["truncated_reason"])
+        self.assertIn("--mine", out["truncated_reason"])
 
-    def test_a_list_cut_by_max_or_since_is_read_once(self):
+    def test_a_search_longer_than_its_budget_stops_and_says_so(self):
         handler, state = self.structural()
-        self.use(Fake(handler))
-        out = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "20"])
-        self.assertEqual((len(out["reads"]), out["truncated"]), (1, True))
+        fake = self.use(Fake(handler))
+        out = data_api.main(["uploads", "--mine", "--max", "5000", "--search-budget", "1"])
+        self.assertEqual(self.paths(fake).count("search"), 1)
+        self.assertTrue(out["truncated"])
+        self.assertIn("--search-budget 1", out["truncated_reason"])
 
-    def test_recorded_ids_missing_from_the_union_are_asked_by_id(self):
+    def test_a_list_cut_by_max_or_since_is_neither_counted_nor_searched(self):
+        handler, state = self.structural()
+        fake = self.use(Fake(handler))
+        out = data_api.main(["uploads", "--mine", "--max", "20"])
+        self.assertEqual(self.paths(fake), ["channels", "playlistItems"])
+        self.assertTrue(out["truncated"])
+
+    def test_recorded_ids_missing_from_both_sources_are_asked_by_id(self):
         hidden = vid(500)
         handler, state = self.structural(unlisted=(hidden,))
         self.use(Fake(handler))
-        out = data_api.main(["uploads", "--channel-id", "UC" + "b" * 22, "--max", "5000", "--with-stats",
-                             "--require-ids", f"{hidden},{vid(777)},{vid(888)},{vid(0)}"])
-        # vid(0) is in the union, so it is not asked; the others are, in one videos.list call.
+        out = data_api.main(["uploads", "--mine", "--max", "5000", "--with-stats",
+                             "--require-ids", f"{hidden},{vid(777)},{vid(888)},{vid(0)},{vid(50)}"])
+        # vid(0) and vid(50) are listed by the playlist and the search, so they are not asked.
         self.assertEqual(out["required"], {"asked": [hidden, vid(777), vid(888)], "added": [hidden],
                                            "other_channel": [vid(777)], "gone": [vid(888)]})
         added = [i for i in out["items"] if i["video_id"] == hidden]
