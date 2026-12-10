@@ -37,6 +37,14 @@ UNITS = {"videos": 1, "channels": 1, "playlistItems": 1, "commentThreads": 1}
 OWN_BUCKET = {"search": 100}
 
 
+class QuotaSpent(Refusal):
+    """A quota is spent: `bucket` names a method's own bucket ("search"), None for the 10,000 units."""
+
+    def __init__(self, message: str, *, bucket: str | None, reason: str) -> None:
+        super().__init__(message)
+        self.bucket, self.reason = bucket, reason
+
+
 def run_command(argv: list[str]) -> tuple[int, str, str]:
     """The one place a subprocess is started for the token; tests replace it."""
     try:
@@ -117,8 +125,16 @@ class Client:
             reason, message = _google_error(status, payload)
             where = urllib.parse.urlsplit(url).path
             if reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded"):
-                raise Refusal(f"{where}: {reason} — the API quota is spent; spent this run: "
-                              f"{self.units} units. Data API quota resets at midnight Pacific time")
+                bucket = next((r for r in OWN_BUCKET if where.endswith("/" + r)), None)
+                if bucket:
+                    # Its own bucket is spent, not the 10,000 units: say which, so a caller can keep what
+                    # the other reads gave (review 6, L).
+                    raise QuotaSpent(f"{where}: {reason} — {bucket}.list's own bucket of {OWN_BUCKET[bucket]} "
+                                     f"calls a day is spent (the 10,000 units are not; {self.units} spent this "
+                                     "run). It resets at midnight Pacific time", bucket=bucket, reason=reason)
+                raise QuotaSpent(f"{where}: {reason} — the API quota is spent; spent this run: "
+                                 f"{self.units} units. Data API quota resets at midnight Pacific time",
+                                 bucket=None, reason=reason)
             if status == 403 and reason in ("insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
                                             "PERMISSION_DENIED", "forbidden"):
                 raise Refusal(f"{where}: HTTP 403 {reason} — the connection lacks the scope this "

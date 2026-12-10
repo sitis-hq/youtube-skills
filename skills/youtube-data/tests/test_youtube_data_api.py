@@ -189,19 +189,22 @@ class Uploads(Patched):
     # opened it signed out); reads with other page sizes, unioned, did not find it either. The model is
     # structural: the same request answers the same way on every read.
     def structural(self, n: int = 55, unlisted: tuple[str, ...] = (), search_misses: tuple[str, ...] = (),
-                   private: tuple[str, ...] = ()):
+                   private: tuple[str, ...] = (), stated: int | None = None, search_extra: tuple[str, ...] = (),
+                   search_quota_spent: bool = False):
         """The uploads playlist of `n` videos, newest first. A page after the first restarts 3–5 places back:
         its first item repeats one already listed and the item at the boundary is on no page. The channel
         states its public videos (all but `private`). The owner's search (forMine) lists every video but
-        `search_misses`. The `unlisted` are on the channel by id and on no page or search; vid(777) is
-        another channel's, and the owner's search lists it too."""
+        `search_misses`, plus `search_extra` (ids videos.list does not answer: gone). The `unlisted` are on
+        the channel by id and on no page or search; vid(777) is another channel's, and the owner's search
+        lists it too. `stated` overrides the channel's count (YouTube caches it); with
+        `search_quota_spent` the search's bucket is spent."""
         state = {"videos": [vid(i) for i in range(n)]}
         mine = "UC" + "b" * 22
 
         def handler(m, path, q, b):
             if path.endswith("/channels"):
                 return {"items": [{"id": mine, "contentDetails": {"relatedPlaylists": {"uploads": "UU" + "b" * 22}},
-                                   "statistics": {"videoCount": str(n - len(private))}}]}
+                                   "statistics": {"videoCount": str(n - len(private) if stated is None else stated)}}]}
             if path.endswith("/videos"):
                 return {"items": [{"id": i, "snippet": {"channelId": "UC" + ("b" if i != vid(777) else "c") * 22,
                                                         "title": "t", "publishedAt": "2026-01-01T00:00:00Z"},
@@ -209,7 +212,10 @@ class Uploads(Patched):
                                    "contentDetails": {"duration": "PT3M"}}
                                   for i in q["id"].split(",") if i in state["videos"] or i in unlisted or i == vid(777)]}
             if path.endswith("/search"):
-                found = [i for i in state["videos"] if i not in search_misses] + [vid(777)]
+                if search_quota_spent:
+                    return 403, json.dumps({"error": {"errors": [{"reason": "quotaExceeded"}],
+                                                      "message": "quota"}}).encode()
+                found = [i for i in state["videos"] if i not in search_misses] + [vid(777)] + list(search_extra)
                 at = int(q.get("pageToken") or 0)
                 page = found[at:at + int(q["maxResults"])]
                 return {"items": [{"id": {"kind": "youtube#video", "videoId": i},
@@ -253,14 +259,48 @@ class Uploads(Patched):
         # Units: channels 1, playlist 2, the 54 listed's statuses 2, the search's 2 new ids 1; search: 2 calls.
         self.assertEqual((out["quota"]["data_api_units"], out["quota"]["search_calls"]), (6, 2))
 
-    def test_a_list_as_long_as_the_channel_states_is_not_searched(self):
+    # Review 6, R6-3: YouTube caches videoCount, and this recipe's scheduled uploads turn public around
+    # the scans; with one fresh public video and a stale count the playlist's skip met the count. So the
+    # owner's search runs on every whole --mine read, and the count is a check on top.
+    def test_the_owners_search_runs_even_when_a_stale_count_is_met(self):
+        handler, state = self.structural(stated=54)
+        fake = self.use(Fake(handler))
+        out = data_api.main(["uploads", "--mine", "--max", "5000"])
+        self.assertIn("search", self.paths(fake))
+        self.assertIn(vid(50), [i["video_id"] for i in out["items"]])
+        self.assertEqual((out["truncated"], out["public"], out["stated_public"]), (False, 55, 54))
+
+    def test_a_short_whole_list_is_searched_too(self):
         handler, state = self.structural(n=40)
         fake = self.use(Fake(handler))
         out = data_api.main(["uploads", "--mine", "--max", "5000"])
-        self.assertNotIn("search", self.paths(fake))
+        self.assertEqual(self.paths(fake).count("search"), 1)
         self.assertEqual((out["truncated"], out["public"], out["stated_public"], len(out["items"])),
                          (False, 40, 40, 40))
-        self.assertNotIn("search", out["sources"])
+        self.assertEqual(out["sources"]["search"]["added"], [])
+
+    def test_a_search_id_videos_list_does_not_answer_is_gone_and_not_added(self):
+        handler, state = self.structural(search_extra=(vid(901),))
+        self.use(Fake(handler))
+        out = data_api.main(["uploads", "--mine", "--max", "5000"])
+        self.assertEqual(out["sources"]["search"]["gone"], [vid(901)])
+        self.assertNotIn(vid(901), [i["video_id"] for i in out["items"]])
+
+    def test_a_private_video_the_search_adds_is_listed_but_not_counted_public(self):
+        handler, state = self.structural(private=(vid(50),))
+        self.use(Fake(handler))
+        out = data_api.main(["uploads", "--mine", "--max", "5000"])
+        self.assertIn(vid(50), [i["video_id"] for i in out["items"]])
+        self.assertEqual((out["public"], out["stated_public"], out["truncated"]), (54, 54, False))
+
+    def test_a_spent_search_bucket_keeps_the_playlist_as_a_truncated_list_and_says_why(self):
+        handler, state = self.structural(search_quota_spent=True)
+        self.use(Fake(handler))
+        out = data_api.main(["uploads", "--mine", "--max", "5000"])
+        self.assertEqual((out["truncated"], len(out["items"])), (True, 54))
+        self.assertIn("search.list's own", out["truncated_reason"])
+        self.assertIn("100 calls a day", out["truncated_reason"])
+        self.assertEqual(out["sources"]["search"]["error"], "quotaExceeded")
 
     def test_private_videos_the_playlist_lists_do_not_count_toward_the_public_bound(self):
         handler, state = self.structural(private=(vid(3),))

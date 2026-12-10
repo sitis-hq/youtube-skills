@@ -4,7 +4,7 @@
   data_api.py videos   --id ID [--id ID ...] | --ids-file F   stats, snippet, duration, privacy (1 unit / 50)
   data_api.py channels --id UC... | --handle @name | --mine   channel facts, uploads playlist, long uploads
   data_api.py uploads  --channel-id UC... | --mine [--max N] [--since DATE] [--with-stats]
-                       the playlist; when short of the channel's public count, the owner's search
+                       the playlist, and with --mine the owner's search (forMine) on every whole read
   data_api.py search   --q TEXT [--published-after DATE] [--order viewCount] [--pages 1]
                        1 call a page from search's own 100 a day; refused beyond --budget
 
@@ -209,15 +209,21 @@ def _uploads_pass(client: _yt.Client, a: argparse.Namespace, channel_id: str, pl
     return items, cut, playlist, asked, pages
 
 
-def _owner_search(client: _yt.Client, budget: int) -> tuple[list[dict[str, Any]], int, bool]:
+def _owner_search(client: _yt.Client, budget: int) -> tuple[list[dict[str, Any]], int, bool, str | None]:
     """Every video of the connected channel by search.list with forMine, page by page; returns the items,
-    the calls it took and whether pages were left when the budget ran out."""
+    the calls it took, whether pages were left when the budget ran out, and the reason its own bucket
+    refused (then what it found so far is kept: the playlist's read is not lost with it)."""
     found, token, calls = [], None, 0
     while True:
         if calls >= budget:
-            return found, calls, True
-        page = client.data_api("search", {"part": "snippet", "forMine": "true", "type": "video",
-                                          "maxResults": 50, "pageToken": token})
+            return found, calls, True, None
+        try:
+            page = client.data_api("search", {"part": "snippet", "forMine": "true", "type": "video",
+                                              "maxResults": 50, "pageToken": token})
+        except _yt.QuotaSpent as e:
+            if e.bucket != "search":
+                raise
+            return found, calls, True, str(e)
         calls += 1
         for it in page.get("items", []):
             v = it.get("id", {}).get("videoId")
@@ -225,7 +231,7 @@ def _owner_search(client: _yt.Client, budget: int) -> tuple[list[dict[str, Any]]
                 found.append({"video_id": v, "published_at": it.get("snippet", {}).get("publishedAt")})
         token = page.get("nextPageToken")
         if not token:
-            return found, calls, False
+            return found, calls, False, None
 
 
 def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
@@ -269,31 +275,36 @@ def cmd_uploads(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
         def public() -> int:
             return sum(1 for v in union if rows.get(v, {}).get("privacy") == "public")
 
-        if stated is not None and public() < stated:
-            if a.mine:
-                # Source 2, only when the list is short: the owner's search (forMine), which reads the
-                # search index, not the playlist. Each id it adds is confirmed by videos.list: this
-                # channel's, with its status and duration.
-                found, calls, left = _owner_search(client, a.search_budget)
-                new = [i for i in dict.fromkeys(f["video_id"] for f in found) if i not in union]
-                rows.update({v["video_id"]: v for v in fetch_videos(client, new)["videos"]} if new else {})
-                added = [i for i in new if rows.get(i, {}).get("channel_id") == channel_id]
-                when = {f["video_id"]: f["published_at"] for f in found}
-                for i in added:
-                    union[i] = {"video_id": i, "published_at": rows[i].get("published_at") or when.get(i),
-                                "found_by": "search"}
-                sources["search"] = {"calls": calls, "listed": len(found), "added": added,
-                                     "other_channel": [i for i in new if i in rows and i not in added],
-                                     "gone": [i for i in new if i not in rows]}
-                if public() < stated:
-                    reason = (f"the playlist and the owner's search hold {public()} public of the {stated} "
-                              "public videos the channel states")
-                    if left:
-                        reason += f"; the search stopped at --search-budget {a.search_budget} with pages left"
-            else:
-                reason = (f"the playlist holds {public()} public of the {stated} public videos the channel "
-                          "states, and only the owner's search (--mine) can complete it")
-        elif stated is None:
+        if a.mine:
+            # Source 2, on every whole read of the owner's channel: his search (forMine), which reads the
+            # search index, not the playlist. Not only when the list is short: YouTube caches videoCount,
+            # and a scheduled video just gone public can mask the playlist's skip until it catches up
+            # (review 6, R6-3). Each id it adds is confirmed by videos.list: this channel's, with its
+            # status and duration.
+            found, calls, left, spent = _owner_search(client, a.search_budget)
+            new = [i for i in dict.fromkeys(f["video_id"] for f in found) if i not in union]
+            rows.update({v["video_id"]: v for v in fetch_videos(client, new)["videos"]} if new else {})
+            added = [i for i in new if rows.get(i, {}).get("channel_id") == channel_id]
+            when = {f["video_id"]: f["published_at"] for f in found}
+            for i in added:
+                union[i] = {"video_id": i, "published_at": rows[i].get("published_at") or when.get(i),
+                            "found_by": "search"}
+            sources["search"] = {"calls": calls, "listed": len(found), "added": added,
+                                 "other_channel": [i for i in new if i in rows and i not in added],
+                                 "gone": [i for i in new if i not in rows],
+                                 **({"error": "quotaExceeded"} if spent else {})}
+            if spent:
+                # The search could not finish: the list may lack what only it would find, so it is not
+                # proven whole whatever the count says; the playlist's read is kept.
+                reason = (f"the owner's search could not finish: {spent}; the list holds what the playlist "
+                          f"and {calls} search page(s) gave")
+            elif left:
+                reason = f"the owner's search stopped at --search-budget {a.search_budget} with pages left"
+        if reason is None and stated is not None and public() < stated:
+            held = "the playlist and the owner's search hold" if a.mine else "the playlist holds"
+            reason = (f"{held} {public()} public of the {stated} public videos the channel states"
+                      + ("" if a.mine else ", and only the owner's search (--mine) can complete it"))
+        elif stated is None and reason is None:
             reason = "the channel's count of public videos was not read, so the list is not proven whole"
         out.update({"public": public(), "stated_public": stated})
     if reason:

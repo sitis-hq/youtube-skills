@@ -8,7 +8,7 @@ silent, this page says so instead of guessing.
 Cost per call (`/youtube/v3/determine_quota_cost`): `videos.list`, `channels.list`,
 `playlistItems.list`, `commentThreads.list` 1 unit each, up to 50 items per call;
 Default quota: 10,000 units a day per Google Cloud project, reset at midnight Pacific time.
-`search.list` is not among them: it has a bucket of its own, **100 calls a day**, 1 per call (the page
+`search.list` is not among them: it has a bucket of its own, by default **100 calls a day** (a project can be granted more), 1 per call (the page
 updated 2026-12-03; the revision history of June 1, 2026 moved it and `videos.insert` to their own buckets). Reads need the `youtube.readonly` scope (or `youtube`).
 
 - A channel's uploads playlist is its id with `UC` replaced by `UU`; `data_api.py uploads` derives
