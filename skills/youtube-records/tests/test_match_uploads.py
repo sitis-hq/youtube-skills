@@ -325,5 +325,149 @@ class Cli(unittest.TestCase):
             self.assertEqual(code, 2, (title, seconds))
 
 
+# The shapes of the released songs the scan read as having no full video: a song of two to three minutes,
+# its full video a second or two longer, titled the way the release recipe builds titles,
+# `Artist – Song (format) SubGenre` (song's seconds, video's seconds, subgenre).
+SHORT_SONGS = ((149.2, 150, "Melodic Emo-Trap"), (125.6, 126, "Melodic Trap"), (146.96, 148, "Melodic Trap"),
+               (165.0, 166, "Melodic Trap"), (155.0, 156, "Melodic Trap"), (160.96, 162, "Melodic Trap"),
+               (123.6, 124, "Club Trap"))
+
+
+def publish(vid: str, fmt: str, release: str = SPEC) -> dict:
+    return {"key": f"publish:{vid}", "data": {"v": 1, "video_id": vid, "release": release, "format": fmt,
+                                             "title": "Test Artist – Night Bus", "source": "Create Music Release"}}
+
+
+def night_bus(videos: list[dict], recs: list[dict] | None = None, seconds: float = 149.2, **kw) -> dict:
+    return records.match_uploads(title="Night Bus", videos=videos, audio_seconds=seconds, release=SPEC,
+                                 records_list=recs or [], performer="Test Artist", now=NOW, **kw)
+
+
+class Format(unittest.TestCase):
+    """Each candidate's format, long or short, the one a step counts a full video by.
+
+    A recorded full video under three minutes was read as a Short: the format was guessed from YouTube's
+    180-second Short limit wherever the class was `ask`, and a subgenre after the title makes the class
+    `ask`. The scan then saw no full video for a public song and answered "upload". A record that gives
+    the release the video names its format, and that is what the release published; without one, the
+    format is measured against the song's own length, never against 180 s alone.
+    """
+
+    def by_id(self, out: dict) -> dict:
+        return {c["video_id"]: (c["format"], c["format_from"]) for c in out["candidates"]}
+
+    def test_a_recorded_full_video_is_long_whatever_its_length_or_its_title(self):
+        for song, seconds, sub in SHORT_SONGS:
+            with self.subTest(sub=sub, seconds=seconds):
+                out = night_bus([video("aaaaaaaaaa1", f"Test Artist – Night Bus (Official Music Video) {sub}",
+                                       seconds)], [publish("aaaaaaaaaa1", "long")], song)
+                self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "record")})
+
+    def test_a_recorded_short_stays_short(self):
+        out = night_bus([video("aaaaaaaaaa1", "Test Artist – Night Bus (Visualizer) Melodic Trap", 61)],
+                        [publish("aaaaaaaaaa1", "short")])
+        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("short", "record")})
+
+    def test_the_older_per_format_rows_name_their_format_in_the_key(self):
+        recs = [{"key": f"youtube:{SPEC}:full-16x9", "data": {"videoId": "aaaaaaaaaa1"}},
+                {"key": f"youtube:{SPEC}:full", "data": {"videoId": "aaaaaaaaaa2"}},
+                {"key": f"youtube:{SPEC}:short-9x16", "data": {"videoId": "aaaaaaaaaa3"}},
+                {"key": f"youtube:{SPEC}:preview-9x16", "data": {"videoId": "aaaaaaaaaa4"}}]
+        out = night_bus([video(f"aaaaaaaaaa{n}", "Test Artist – Night Bus (Official Music Video) Club Trap", seconds)
+                         for n, seconds in ((1, 150), (2, 150), (3, 61), (4, 31))], recs)
+        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "record"), "aaaaaaaaaa2": ("long", "record"),
+                                           "aaaaaaaaaa3": ("short", "record"), "aaaaaaaaaa4": ("short", "record")})
+
+    def test_records_that_disagree_give_long(self):
+        recs = [publish("aaaaaaaaaa1", "long"), {"key": f"youtube:{SPEC}:short-9x16", "data": {"videoId": "aaaaaaaaaa1"}}]
+        out = night_bus([video("aaaaaaaaaa1", "Test Artist – Night Bus", 40)], recs)
+        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "record")})
+
+    def test_a_short_record_never_makes_a_full_length_video_short(self):
+        # An owner's "is the song" on a short song's full video was written `short` by the older scan:
+        # a measured length outweighs that record, so it cannot hide the full video. With no length, the
+        # record's `short` stands.
+        out = night_bus([video("aaaaaaaaaa1", "Night Bus", 150), video("aaaaaaaaaa2", "Night Bus", None)],
+                        [publish("aaaaaaaaaa1", "short"), publish("aaaaaaaaaa2", "short")])
+        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "length"), "aaaaaaaaaa2": ("short", "record")})
+
+    def test_an_unrecorded_video_is_measured_against_the_songs_length(self):
+        out = night_bus([video("aaaaaaaaaa1", "Test Artist – Night Bus (Official Music Video) Melodic Trap", 150),
+                         video("aaaaaaaaaa2", "Night Bus #shorts", 60),
+                         video("aaaaaaaaaa3", "Night Bus (Preview)", 30),
+                         video("aaaaaaaaaa4", "Night Bus", 120)])  # 80 % of the song: its full video
+        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "length"), "aaaaaaaaaa2": ("short", "length"),
+                                           "aaaaaaaaaa3": ("short", "length"), "aaaaaaaaaa4": ("long", "length")})
+
+    def test_an_upload_over_three_minutes_is_never_a_short(self):
+        out = night_bus([video("aaaaaaaaaa1", "Night Bus (Live)", 190)], seconds=400)
+        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "length")})
+
+    def test_a_video_of_unknown_length_counts_as_long(self):
+        # In doubt the upload is refused ("already out"), never doubled.
+        out = night_bus([video("aaaaaaaaaa1", "Night Bus", None)])
+        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "length")})
+
+    def test_another_releases_record_gives_this_one_no_format(self):
+        recs = [publish("aaaaaaaaaa1", "long", OTHER), publish("aaaaaaaaaa1", "short")]
+        out = night_bus([video("aaaaaaaaaa1", "Night Bus", 61)], recs)
+        self.assertEqual(self.by_id(out)["aaaaaaaaaa1"], ("short", "record"))
+
+
+class SubgenreSuffix(unittest.TestCase):
+    """The release recipe titles a video `Artist – Song (format) SubGenre`: the subgenre, given as the
+    words to ignore, is the channel's tag after the format's bracket, not a word of another song."""
+
+    def classes(self, title: str, ignore: list[str], seconds: float = 150) -> dict:
+        out = night_bus([video("aaaaaaaaaa1", title, seconds)], ignore=ignore)
+        return {c["video_id"]: (c["class"], c.get("extra_words")) for c in out["candidates"]}
+
+    def test_the_subgenre_after_the_formats_bracket_is_dropped(self):
+        for _, seconds, sub in SHORT_SONGS:
+            with self.subTest(sub=sub):
+                self.assertEqual(self.classes(f"Test Artist – Night Bus (Official Music Video) {sub}", [sub], seconds),
+                                 {"aaaaaaaaaa1": ("full", None)})
+
+    def test_a_subgenre_written_as_one_word_is_dropped_too(self):
+        self.assertEqual(self.classes("Test Artist – Night Bus (Official Music Video) [MelodicTrap]",
+                                      ["Melodic Trap"]), {"aaaaaaaaaa1": ("full", None)})
+
+    def test_without_the_subgenre_given_the_suffix_is_still_asked(self):
+        self.assertEqual(self.classes("Test Artist – Night Bus (Official Music Video) Club Trap", []),
+                         {"aaaaaaaaaa1": ("ask", ["club", "trap"])})
+
+    def test_another_word_after_the_bracket_is_still_asked(self):
+        self.assertEqual(self.classes("Test Artist – Night Bus (Official Music Video) Club Trap Remix",
+                                      ["Club Trap"]), {"aaaaaaaaaa1": ("ask", ["remix"])})
+
+    def test_a_word_between_the_song_and_the_bracket_is_still_asked(self):
+        self.assertEqual(self.classes("Test Artist – Night Bus Again (Official Music Video) Club Trap",
+                                      ["Club Trap"]), {"aaaaaaaaaa1": ("ask", ["again"])})
+
+    def test_the_subgenre_inside_the_titles_own_words_is_still_another_songs(self):
+        self.assertEqual(self.classes("Night Bus Club Trap", ["Club Trap"]),
+                         {"aaaaaaaaaa1": ("ask", ["club", "trap"])})
+
+    def test_a_bracket_in_another_segment_drops_nothing_from_the_songs(self):
+        # The title's own "Trap" sits in the song's segment; the bracket and its tag are the performer's.
+        self.assertEqual(self.classes("Night Bus Trap – Test Artist (Official Video) Trap", ["Trap"]),
+                         {"aaaaaaaaaa1": ("ask", ["trap"])})
+        self.assertEqual(self.classes("Night Bus Club | Test Artist (Official Video) Club", ["Club Trap"]),
+                         {"aaaaaaaaaa1": ("ask", ["club"])})
+
+    def test_a_subgenre_sharing_a_word_with_the_song_is_dropped_whole(self):
+        out = records.match_uploads(title="Trap Love", videos=[video("aaaaaaaaaa1",
+                                    "Test Artist – Trap Love (Official Video) Melodic Trap", 150)],
+                                    audio_seconds=149.2, release=SPEC, records_list=[], performer="Test Artist",
+                                    now=NOW, ignore=["Melodic Trap"])
+        self.assertEqual([(c["class"], c.get("extra_words")) for c in out["candidates"]], [("full", None)])
+
+    def test_a_noise_word_after_a_bracket_is_left_to_the_title(self):
+        # Only the given subgenre is dropped there: "Love (Official Video) Story" stays "Love Story".
+        out = records.match_uploads(title="Love", videos=[video("aaaaaaaaaa1", "Love (Official Video) Story", 195)],
+                                    audio_seconds=190, release=SPEC, records_list=[], now=NOW, ignore=["Trap"])
+        self.assertEqual([(c["class"], c.get("extra_words")) for c in out["candidates"]], [("ask", ["story"])])
+
+
 if __name__ == "__main__":
     unittest.main()

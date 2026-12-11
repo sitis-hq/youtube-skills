@@ -975,6 +975,42 @@ def _title_parts(raw: str, song_raw: str) -> tuple[list[list[str]], list[str]]:
     return [t for t in (_tokens(x) for x in parts) if t], blocks
 
 
+def _segment_tails(raw: str, song_raw: str) -> list[list[str]]:
+    """For each of `_title_parts`' segments, the words after the last bracket inside it: where the release
+    recipe puts the subgenre (`Artist – Song (format) SubGenre`). Empty when the song's own title holds a
+    bracket, so a bracket is the title's."""
+    if BRACKETS.search(song_raw or ""):
+        return []
+    # Split as `_title_parts` does, with each bracket left as a mark, so a tail is read in its own segment.
+    text = TAG.sub(" ", BRACKETS.sub(" \x00 ", raw or ""))
+    seps = [rx for ch, rx in SEPARATORS if ch not in (song_raw or "")]
+    parts = re.split("|".join(seps), text) if seps else [text]
+    return [_tokens(x.rsplit("\x00", 1)[1]) if "\x00" in x else [] for x in parts if _tokens(x)]
+
+
+# The older per-format rows name their format in the key (`youtube:<Spec id>:full-16x9`); a `publish`
+# record names it in `format`.
+KEY_FORMATS = {"full": "long", "long": "long", "short": "short", "preview": "short"}
+
+
+def _recorded_formats(records_list: list[dict[str, Any]], release: str) -> dict[str, set[str]]:
+    """The formats this release's own records give each video."""
+    named: dict[str, set[str]] = {}
+    for entry in records_list:
+        key = str(entry.get("key") or "")
+        data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+        parts = key.split(":")
+        if parts[0] == "publish" and data.get("release") == release and data.get("format") in ("long", "short"):
+            fmt = data["format"]
+        elif parts[0] == "youtube" and len(parts) == 3 and parts[1] == release:
+            fmt = KEY_FORMATS.get(parts[2].split("-")[0])
+        else:
+            continue
+        for vid in _video_ids(data) if fmt else []:
+            named.setdefault(vid, set()).add(fmt)
+    return named
+
+
 def _video_ids(node: Any) -> list[str]:
     found: list[str] = []
     if isinstance(node, dict):
@@ -1077,10 +1113,14 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
         raise Refusal("--title has no words to match")
     if not audio_seconds or audio_seconds <= 0:
         raise Refusal("--audio-seconds must be the song's length, above zero")
-    noise = (set(UPLOAD_NOISE) | set(_tokens(performer or "")) | {t for w in ignore for t in _tokens(w)}) - set(song)
+    # A subgenre is also written as one word ("[MelodicTrap]"), so each given phrase counts joined too.
+    ignored = ({t for w in ignore for t in _tokens(w)} | {"".join(_tokens(w)) for w in ignore}) - {""} - set(song)
+    phrases = [p for w in ignore for p in (_tokens(w), ["".join(_tokens(w))]) if p and p[0]]
+    noise = (set(UPLOAD_NOISE) | set(_tokens(performer or "")) | ignored) - set(song)
     at = datetime.fromisoformat((now or datetime.now(timezone.utc).isoformat()).replace("Z", "+00:00"))
     excluded_ids, mine, unattributed, contested = _owned_ids(records_list, release)
     others = _other_titles(records_list, release)
+    formats = _recorded_formats(records_list, release)
     candidates, excluded = [], []
     singer = [t for t in _tokens(performer or "") if t not in song]
     n = len(song)
@@ -1113,6 +1153,14 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
             before = before[:-len(singer)]
         if singer and after[:len(singer)] == singer:
             after = after[len(singer):]
+        # The words after the format's bracket are the channel's tag when they are the subgenre given:
+        # only those are dropped there, so "Love (Official Video) Story" is still "Love Story".
+        # A tail that is a whole given phrase goes whole, so "Trap Love (…) Melodic Trap" loses "trap" too.
+        tails = _segment_tails(v.get("title") or "", title) if not split and not by_record else []
+        tail = tails[k] if k < len(tails) else []
+        if tail and len(after) >= len(tail) and after[len(after) - len(tail):] == tail:
+            kept = [] if tail in phrases else [t for t in tail if t not in ignored]
+            after = after[:len(after) - len(tail)] + kept
         beside = [t for j, words in enumerate(segments) if j != k for t in words] + blocks
         extra = before + after + [t for t in beside if t not in noise]
         if vid in excluded_ids:
@@ -1135,7 +1183,23 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
             cls = "short"
         else:
             cls = "ask"
+        # The format a step counts a full video by. A full video of a two-minute song is under YouTube's
+        # 180-second Short limit, and reading it as a Short made a public song read as having no full video.
+        # So the song's own length decides: from 80 % of it, or over 180 s (never a Short), it is long; a
+        # length unknown counts as long, so in doubt an upload is refused, never doubled. A record of this
+        # release only ever makes a video long: a `long` one is what the release published as its full
+        # video, while a `short` one may be the older scan's guess from the 180-second limit.
+        measured = "long" if seconds is None or seconds > SHORT_SECONDS or seconds >= FULL_SHARE * audio_seconds \
+            else "short"
+        named = formats.get(vid, set())
+        if "long" in named:
+            fmt, fmt_from = "long", "record"
+        elif named and seconds is None:
+            fmt, fmt_from = "short", "record"  # no length to contradict the record's `short`
+        else:
+            fmt, fmt_from = measured, ("record" if named and measured == "short" else "length")
         candidates.append({"video_id": vid, "title": v.get("title"), "duration_s": seconds, "class": cls,
+                           "format": fmt, "format_from": fmt_from,
                            "status": _status(v, at), "published_at": v.get("published_at"),
                            "publish_at": v.get("publish_at"),
                            "story": "(story)" in (v.get("title") or "").casefold(),

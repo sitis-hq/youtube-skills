@@ -83,10 +83,15 @@ calls `ai-integration upsert-template-record` only for a valid record. Output is
   `ask` (between, longer, of unknown length, or a title with any word beyond the song's, named in
   `extra_words`). The channel's noise words, the performer's name and the `--ignore` words are dropped
   only beside the title, in a bracket, a tag or a segment after a separator ("Love (Official Video)",
-  "Love | Lyrics", "Neon Hearts – Love"); inside the title's own words a noise word is another song's
+  "Love | Lyrics", "Neon Hearts – Love"); the `--ignore` words (the release's subgenre, also as one
+  word) are dropped after the title's last bracket too, where the release recipe writes it
+  ("Love (Official Video) Melodic Trap"); inside the title's own words a noise word is another song's
   ("Love Story" is asked for "Love"), and the song's words split by a separator are asked
-  (`split_by_separator`), never missed. Each candidate has its status (public, scheduled, private, unlisted)
-  and the `(Story)` marker. Ids that another release's or a mix's records own are excluded and listed;
+  (`split_by_separator`), never missed. Each candidate has its status (public, scheduled, private, unlisted),
+  the `(Story)` marker and its `format`, `long` or `short`, measured against the song (long from 80 % of
+  it, over 180 s, or of unknown length; `format_from: length`) and made long by any record of this
+  release that says so (`format_from: record`: a `publish` record's `format`, or a
+  `youtube:<Spec id>:<format>` key); a record's `short` stands only when the length is unknown, so it never makes a full-length video short. Ids that another release's or a mix's records own are excluded and listed;
   an id a record names without naming any release (`owned_by_unattributed`) is a candidate classed
   `ask`. The answer carries `uploads_sha256`, `records_sha256` and `records_count`, the exact inputs it
   was made from. A records file that is not a list of `{key, data}` is refused, never read as empty. It
