@@ -110,6 +110,15 @@ class Timelines(unittest.TestCase):
         self.assertEqual(p["offer"]["yes_date"], "2026-12-25")
 
 
+class NoPublications(unittest.TestCase):
+    def test_what_went_out_never_changes_the_plan(self):
+        # The plan reads a release's state only for dropped and for future dates, which no publication
+        # changes, so it takes none (the publish records it used to take are retired, ADR-689).
+        with self.assertRaises(TypeError):
+            records.pitch_plan(today="2026-11-27", lead_days=7, pitched=[], open_claims=[], reservation=None,
+                               releases=[], publishes=[])
+
+
 class Consent(unittest.TestCase):
     def test_three_states(self):
         self.assertEqual(records.consent({"pitch_ok": True}), "yes")

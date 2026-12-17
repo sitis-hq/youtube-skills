@@ -12,16 +12,24 @@ Commands (all print JSON on stdout; a refusal exits 2 with {"ok": false, "error"
   records.py key KIND --field ...     the key alone, for a reader that looks a record up
   records.py check KIND --field ...   validate; print {"key", "data"} without writing
   records.py write KIND --field ...   validate, then upsert through `ai-integration`
-  records.py state --data JSON       active, lapsed, released or dropped, for a release record
-  records.py match-uploads --title T --audio-seconds N --uploads-file F --release SPEC
-                        [--records-file F] [--performer NAME] [--ignore WORD] [--now ISO]
+  records.py state --data JSON [--publications F]
+                                       active, lapsed, released or dropped, for a release record
+  records.py match-uploads --title T --audio-seconds N --uploads-file F --publications-file F
+                        --release SPEC [--records-file F] [--performer NAME] [--ignore WORD] [--now ISO]
                                        which of the channel's uploads are this release's videos
   records.py consent --data JSON     yes, declined or unanswered: may this release be pitched
   records.py pitch-plan --today D --lead-days N --releases F [--pitched F] [--open-claims F]
-                        [--reservation JSON] [--publishes F] [--candidate SPEC]
+                        [--reservation JSON] [--candidate SPEC]
                                        the reservation, its window, and what to offer a release
   records.py validate --key K --data JSON
                                        check a stored record a reader got back
+  records.py anchor --date D --time HH:MM --timezone TZ
+                                       the release moment, for `write release_anchor --at`
+  records.py publications --file F   a saved `list-publications` answer, read as where each post is
+
+What went out is not a record here: it is the publications' (ADR-689). A recipe proposes with
+`ai-integration enqueue-publications`, moves with `move-publication-set` and reads with
+`list-publications`; the retired `publish` kind is still read back (`validate`) and never written.
 
 `write` needs the run's ids. It takes --spec-template-id and --spec-id (and --spec-task-id when
 known); without them it reads the "Process id" and "Spec id" lines of current-task.md in the
@@ -245,6 +253,8 @@ class Field:
     parse: Callable[[str, Any], Any]
     required: bool
     doc: str
+    # A field that only forms the key and is not stored: `release_anchor` stores one field alone.
+    stored: bool = True
 
 
 @dataclass(frozen=True)
@@ -257,6 +267,14 @@ class Kind:
     fields: dict[str, Field]
     make_key: Callable[[dict[str, Any]], str]
     checks: tuple[Callable[[dict[str, Any]], None], ...] = field(default=())
+    # Why no recipe writes this kind any more. A stored one still validates, for a run that reads its
+    # own history (the census may build its proposals from it, ADR-814); nothing writes it again.
+    retired: str | None = None
+    # The platform reads the release anchor as an object of exactly one field (ADR-692), so that kind
+    # carries no "v": a second field would make the row unreadable and hold every item of the release.
+    versioned: bool = True
+    # For a kind whose key fields are not stored: the key fields a stored record's key gives back.
+    from_key: Callable[[str], dict[str, Any]] | None = None
 
 
 def req(parse: Callable[[str, Any], Any], doc: str) -> Field:
@@ -430,7 +448,9 @@ kind(Kind(
     writer="Recon",
     readers="Planning, Analytics, the creation recipes",
     doc="A video idea grounded in a keyword. Recon alone moves its status, from Planning's plan, the "
-        "creation recipes' take and publish records: forward only, except that an idea whose only plans "
+        "creation recipes' take records and the publications whose source names the idea "
+        "(`list-publications`, read through `records.py publications`): forward only, except that an idea "
+        "whose only plans "
         "and takes were dropped (and that was never published) goes back to shortlisted. Planning and "
         "the creation recipes write their own records rather than editing this one (one writer per "
         "record).",
@@ -458,8 +478,10 @@ kind(Kind(
     readers="Recon, Planning, Analytics, the creation recipes",
     doc="An idea a creation recipe took into work. Keyed by the idea, so one idea is taken once: Recon "
         "moves the idea to planned while the take is in-work, Planning plans nothing else for it, and "
-        "the creation recipes stop offering it. The taker moves it to published with the video, or to "
-        "dropped when the work is abandoned, which gives the idea back.",
+        "the creation recipes stop offering it. The taker moves it to published, with the video's id, "
+        "only once `list-publications` shows a publication of the work out (never because it proposed "
+        "one: the owner approves, the worker acts), or to dropped when the work is abandoned, which "
+        "gives the idea back. The publications are the account of what went out (ADR-689).",
     fields={
         "idea": req(_slug, "the idea's slug, without the idea: prefix"),
         "status": req(_enum("in-work", "published", "dropped"), "where the work stands"),
@@ -468,7 +490,7 @@ kind(Kind(
         "title": opt(_text, "the working title of what is being made"),
         "plan": opt(_match(re.compile(r"^plan:\d{4}-\d{2}-\d{2}:[a-z0-9-]+$"), "a plan key"),
                     "the plan slot it fills, as its full key, when it came from one"),
-        "video_id": opt(_video, "the video it became, with status published"),
+        "video_id": opt(_video, "the video it became, with status published: its publication's platform id"),
         "note": opt(_text, "why it was dropped, or anything the next reader needs"),
     },
     make_key=lambda d: f"take:{d['idea']}",
@@ -480,10 +502,12 @@ kind(Kind(
     writer="a creation recipe with its own cadence (Create Music Release)",
     readers="Planning, Recon, Analytics, Pitch a Song on Spotify, the creation recipes",
     doc="One release a creation recipe with its own cadence is making, keyed by its instance, so the "
-        "date is a field and can move. held = date chosen, nothing external done; committed = the "
-        "first external act (a scheduled upload, a distributor submit) is about to happen or happened; "
-        "dropped = the owner stopped it. Released and lapsed are not stored: see `records.py state`. "
-        "Whether it may be pitched: `records.py consent` (CONTRACT.md, rule 17).",
+        "date is a field and can move. held = date chosen, nothing proposed or submitted; committed = "
+        "the first proposal of the release's set (`enqueue-publications`: once the owner approves it, "
+        "the worker acts with no run in between) or the distributor submit is about to happen or "
+        "happened; dropped = the owner stopped it. Released and lapsed are not stored: see `records.py "
+        "state`. Whether it may be pitched: `records.py consent`. The release moment the publishing "
+        "queue checks is its own row, `release_anchor` (CONTRACT.md, rule 17).",
     fields={
         "spec": req(_uuid, "the release's instance (Spec id); the key is release:<spec>"),
         "date": req(_date, "the release day, in profile:channel's timezone"),
@@ -501,7 +525,8 @@ kind(Kind(
         "source": req(_text, "the recipe that makes it"),
         "idea": opt(_slug, "the idea made, without the idea: prefix; none for an own topic"),
         "submitted_at": opt(_datetime, "when it went to the distributor"),
-        "video_id": opt(_video, "the main video, once uploaded"),
+        "video_id": opt(_video, "the main video once out: its full-16x9 publication's platform id, copied "
+                                "from `list-publications`, never from a proposal"),
         "moves": opt(_list_of(_move), "every change of date: {from, to, at} or FROM>TO; repeat the flag"),
         "note": opt(_text, "why it was dropped, or anything the next reader needs"),
         "distributor_state": opt(_enum(*DISTRIBUTOR_STATES),
@@ -561,12 +586,33 @@ kind(Kind(
 ))
 
 kind(Kind(
+    name="release_anchor",
+    key_doc="release_anchor:<Spec id>",
+    writer="Create Music Release, in the same step as every write of the release's date or time",
+    readers="the platform's publishing queue (its drift guard, ADR-692), Create Music Release",
+    doc="The release moment as one instant with its offset: `release`'s date and time in "
+        "profile:channel's timezone (`records.py anchor`). The one memory row the platform reads: every "
+        "proposal and move of the set release:<Spec id> names it as --anchor-at, and the worker holds "
+        "the set's items when the set's copy and this row differ. Stored as one field with no \"v\", "
+        "because the platform reads one field; written whole with `write release_anchor`, never `update`.",
+    fields={
+        "spec": Field(_uuid, True, "the release's instance (Spec id); the key is release_anchor:<spec>",
+                      stored=False),
+        "at": req(_datetime, "the release moment, an ISO instant with its offset (records.py anchor)"),
+    },
+    make_key=lambda d: f"release_anchor:{d['spec']}",
+    versioned=False,
+    from_key=lambda key: {"spec": key.split(":", 1)[1]},
+))
+
+kind(Kind(
     name="plan",
     key_doc="plan:<YYYY-MM-DD>:<slot>",
     writer="Planning",
     readers="the creation recipes, Analytics, Recon",
     doc="A slot in the calendar. Several per day are allowed: the slot names it (main, short-1). "
-        "Planning sets published itself when it finds the matching publish record.",
+        "Planning sets published itself when a publication out names the slot in its source's plan "
+        "(`list-publications`, read through `records.py publications`).",
     fields={
         "date": req(_date, "the day of release"),
         "slot": req(_slug, "the slot of that day: main, short-1, live"),
@@ -575,9 +621,9 @@ kind(Kind(
         "format": req(FORMAT, "long, short, live or post"),
         "status": req(_enum("planned", "in-progress", "published", "dropped"),
                       "where it stands; in-progress is reserved (no recipe of the set writes it). A "
-                      "slot whose date passed with no publish is reported as missed by date (an "
-                      "observation, not stored); dropped only by the owner; a later publish moves it to "
-                      "published"),
+                      "slot whose date passed with no publication out is reported as missed by date (an "
+                      "observation, not stored); dropped only by the owner; a later publication out "
+                      "moves it to published"),
         "idea": opt(_slug, "the idea's slug, when it comes from one"),
         "source": req(_text, "planning"),
     },
@@ -587,10 +633,12 @@ kind(Kind(
 kind(Kind(
     name="publish",
     key_doc="publish:<videoId>",
-    writer="the creation recipes (e.g. Create Music Release)",
-    readers="Analytics, Planning, Recon",
-    doc="A video this channel published, with what it came from — the link that lets Analytics "
-        "judge an idea and Planning close its slot.",
+    writer="none: retired with the publishing queue (ADR-689); Create Music Release and its Mix wrote it "
+           "before",
+    readers="none that decides anything; a census run may build its proposals from its own (ADR-814)",
+    doc="RETIRED. A video the creation recipes uploaded themselves, with what it came from. The "
+        "publications are now the one record of what went out (`list-publications`, read through "
+        "`records.py publications`); the old records stay as they are and are never written again.",
     fields={
         "video_id": req(_video, "the published video"),
         "published_at": req(_datetime, "when"),
@@ -603,6 +651,9 @@ kind(Kind(
         "source": req(_text, "the recipe that published it"),
     },
     make_key=lambda d: f"publish:{d['video_id']}",
+    retired="the publications are the one record of what went out (ADR-689): a recipe proposes with "
+            "`ai-integration enqueue-publications`, and a video already out is recorded with "
+            "`ai-integration record-publication`",
 ))
 
 def _mix_is_whole(data: dict[str, Any]) -> None:
@@ -612,8 +663,6 @@ def _mix_is_whole(data: dict[str, Any]) -> None:
     releases = [s["release"] for s in songs]
     if len(set(releases)) != len(releases):
         raise Refusal("a song appears twice in the mix")
-    if data.get("status") == "published" and not data.get("video_id"):
-        raise Refusal("a published mix names its video_id")
 
 
 kind(Kind(
@@ -622,14 +671,15 @@ kind(Kind(
     writer="Create Music Release Mix",
     readers="Create Music Release Mix",
     doc="One mix video, keyed by its instance: the songs in play order (each a release's Spec id, its "
-        "16:9 video and length), the theme, where it stands, and the open upload session, so a later run "
-        "resumes the upload instead of sending it twice. listed = the songs proposed; approved = the "
-        "owner approved them; assembled = the file exists; published = uploaded; dropped = abandoned. "
-        "Earlier mixes' songs are what the next mix's overlap check reads.",
+        "16:9 video and length), the theme and where it stands. listed = the songs proposed; approved = "
+        "the owner approved them; assembled = the file exists as an artifact of the assembling run; "
+        "dropped = abandoned. Whether the mix is proposed, approved or out is its set mix:<Spec id> in "
+        "the publishing queue (`list-publications`), never this record's (ADR-689). Earlier mixes' songs "
+        "are what the next mix's overlap check reads.",
     fields={
         "spec": req(_uuid, "the mix's instance (Spec id); the key is mix:<spec>"),
         "theme": req(_text, "what holds the songs together, as the owner approved it"),
-        "status": req(_enum("listed", "approved", "assembled", "published", "dropped"), "where it stands"),
+        "status": req(_enum("listed", "approved", "assembled", "dropped"), "where it stands"),
         "songs": req(_list_of(_song), "the songs in play order: {release, title, duration, video_id}; "
                                       "repeat the flag, or set the whole list as JSON"),
         "listed_at": req(_datetime, "when the songs were first proposed"),
@@ -638,12 +688,6 @@ kind(Kind(
         "plan": opt(_match(re.compile(r"^plan:\d{4}-\d{2}-\d{2}:[a-z0-9-]+$"), "a plan key"),
                     "the plan slot it fills, as its full key"),
         "duration": opt(_float(1, 43200), "the assembled mix's length in seconds"),
-        "upload_key": opt(_match(re.compile(r"^upload:video:[0-9a-f]{12}$"), "an upload intent key"),
-                          "the assembled file's upload key (intent.py key upload --file), set with status "
-                          "assembled: a file made again must give the same key before an upload resumes"),
-        "upload_session": opt(_match(re.compile(r"^https://\S+$"), "an https session uri"),
-                              "the open upload session (upload_video.py start), stored before any byte is sent"),
-        "video_id": opt(_video, "the uploaded mix, with status published"),
         "note": opt(_text, "why it was dropped, or anything the next reader needs"),
     },
     make_key=lambda d: f"mix:{d['spec']}",
@@ -678,6 +722,8 @@ def key_only(kind_name: str, raw: dict[str, Any]) -> str:
     if kind_name not in KINDS:
         raise Refusal(f"unknown kind {kind_name!r}; known: {', '.join(KINDS)}")
     k = KINDS[kind_name]
+    if k.retired:
+        raise Refusal(f"{kind_name} is retired: {k.retired}")
     data = {n: k.fields[n].parse(n, v) for n, v in raw.items() if n in k.fields}
     try:
         return k.make_key(data)
@@ -685,25 +731,32 @@ def key_only(kind_name: str, raw: dict[str, Any]) -> str:
         raise Refusal(f"the key of {kind_name} ({k.key_doc}) needs --{e.args[0].replace('_', '-')}") from None
 
 
-def build(kind_name: str, raw: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """Validate raw fields of a kind; return its key and the data to store."""
+def build(kind_name: str, raw: dict[str, Any], *, reading: bool = False) -> tuple[str, dict[str, Any]]:
+    """Validate raw fields of a kind; return its key and the data to store.
+
+    A retired kind is built only to check a record read back (`reading`): nothing writes it again.
+    """
     if kind_name not in KINDS:
         raise Refusal(f"unknown kind {kind_name!r}; known: {', '.join(KINDS)}")
     k = KINDS[kind_name]
+    if k.retired and not reading:
+        raise Refusal(f"{kind_name} is retired: {k.retired}")
     unknown = sorted(set(raw) - set(k.fields))
     if unknown:
         raise Refusal(f"{kind_name} has no field {', '.join(unknown)}")
-    data: dict[str, Any] = {}
+    parsed: dict[str, Any] = {}
     for name, spec in k.fields.items():
         if name not in raw or raw[name] is None:
             if spec.required:
                 raise Refusal(f"{kind_name} needs {name}: {spec.doc}")
             continue
-        data[name] = spec.parse(name, raw[name])
+        parsed[name] = spec.parse(name, raw[name])
     for check in k.checks:
-        check(data)
-    data["v"] = SCHEMA_VERSION
-    return k.make_key(data), data
+        check(parsed)
+    data = {name: value for name, value in parsed.items() if k.fields[name].stored}
+    if k.versioned:
+        data["v"] = SCHEMA_VERSION
+    return k.make_key(parsed), data
 
 
 _V, _C, _S = r"[A-Za-z0-9_-]{11}", r"[A-Za-z0-9_-]{10,}(\.[A-Za-z0-9_-]{10,})?", r"[a-z0-9]+(-[a-z0-9]+)*"
@@ -725,6 +778,7 @@ KEY_SHAPES = {
     "mix": re.compile(r"^mix:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
     "pitched": re.compile(r"^pitched:[A-Za-z0-9]{22}$"),
     "pitch_reservation": re.compile(r"^pitch_reservation:channel$"),
+    "release_anchor": re.compile(r"^release_anchor:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
     "replied": re.compile(rf"^replied:{_C}:(reply|pin|heart|hide|report)$"),
 }
 
@@ -740,10 +794,18 @@ def validate_stored(key: str, data: dict[str, Any]) -> str:
     if shape is None or not shape.match(key):
         raise Foreign(f"{key!r} is not a {kind_name} record of this contract "
                       f"({KINDS[kind_name].key_doc if kind_name in KINDS else 'unknown kind'}): skip it and count it")
-    if data.get("v") != SCHEMA_VERSION:
-        raise Refusal(f"{key} has schema version {data.get('v')!r}; this file reads {SCHEMA_VERSION}")
-    fields = {k: v for k, v in data.items() if k != "v"}
-    rebuilt_key, _ = build(kind_name, fields)
+    k = KINDS[kind_name]
+    if not k.versioned:
+        # Its fields alone, as the platform reads them: a "v" beside them is not this kind's row.
+        if "v" in data:
+            raise Refusal(f"{key} carries \"v\": a {kind_name} row holds its fields alone, as the platform "
+                          f"reads it; write it again with `write {kind_name}`")
+        fields = {**data, **(k.from_key(key) if k.from_key else {})}
+    else:
+        if data.get("v") != SCHEMA_VERSION:
+            raise Refusal(f"{key} has schema version {data.get('v')!r}; this file reads {SCHEMA_VERSION}")
+        fields = {name: v for name, v in data.items() if name != "v"}
+    rebuilt_key, _ = build(kind_name, fields, reading=True)
     if rebuilt_key != key:
         raise Refusal(f"stored under {key!r} but its fields make {rebuilt_key!r}")
     return kind_name
@@ -761,8 +823,10 @@ def schema(kind_name: str | None = None) -> dict[str, Any]:
             "writer": k.writer,
             "readers": k.readers,
             "doc": k.doc,
+            **({"retired": k.retired} if k.retired else {}),
+            **({"versioned": False} if not k.versioned else {}),
             "fields": {
-                f: {"required": s.required, "doc": s.doc,
+                f: {"required": s.required, "doc": s.doc, **({"stored": False} if not s.stored else {}),
                     **({"one_of": list(s.parse.allowed)} if hasattr(s.parse, "allowed") else {}),
                     **({"repeatable": True} if hasattr(s.parse, "repeated") else {})}
                 for f, s in k.fields.items()
@@ -880,6 +944,10 @@ def update(key: str, sets: list[str], appends: list[str], ids: dict[str, str], p
     kind_name = key.split(":", 1)[0]
     if kind_name not in KINDS:
         raise Refusal(f"unknown kind {kind_name!r}")
+    if KINDS[kind_name].retired:
+        raise Refusal(f"{kind_name} is retired: {KINDS[kind_name].retired}")
+    if not KINDS[kind_name].versioned:
+        raise Refusal(f"{kind_name} is written whole with `write {kind_name}`, never merged with update")
     for attempt in (1, 2):
         rec = get_record(key, ids, project_id)
         if rec is None:
@@ -912,11 +980,124 @@ def update(key: str, sets: list[str], appends: list[str], ids: dict[str, str], p
     raise Refusal("unreachable")
 
 
-def release_state(release: dict[str, Any], publishes: list[dict[str, Any]], today: str) -> str:
+# ── the publications, as a reader sees them ──────────────────────────────────────────────────────
+#
+# What went out is the publishing queue's (ADR-689): a run reads it with `ai-integration
+# list-publications`, which answers its own instance's sets and those of the recipes it declares. This
+# is the one reading of that answer, so every reader takes "out" to mean the same thing.
+
+SET_KEY = re.compile(r"^(release|mix):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+                     r"|^(refresh):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):([1-9][0-9]*)$")
+# The format a role is, for an item whose source names none. The census gives a second old post of one
+# role `<role>-2` (ADR-814), which keeps its role's format.
+ROLE_FORMATS = {"full-16x9": "long", "mix-long": "long", "short-9x16": "short", "preview-9x16": "short",
+                "story-a": "short", "story-b": "short"}
+STATE_OUT = {"proposed": "queued", "changes_requested": "queued", "approved": "queued",
+             "acting": "in_flight", "settling": "in_flight", "handed_off": "scheduled",
+             "rejected": "closed", "cancelled": "closed"}
+# Every hold the queue knows (its NEEDS_OWNER_REASONS), read as where the post is. `by_ref`: the
+# platform holds it exactly when the item carries a platform id — scheduled or out, which the step's own
+# channel read tells apart — and otherwise nothing of it is there yet. A reason not listed here is read
+# as `unknown`, never as not out.
+NEEDS_OWNER_OUT = {
+    "outcome_unknown": "unknown",
+    "published_early": "public",  # a re-time read back public (ADR-684, point 10)
+    **{reason: "by_ref" for reason in (
+        "too_late", "asset_changed", "too_close_to_retime", "release_changed", "quota_spent",
+        "read_back_defect", "withdraw_at_platform", "retime_not_later", "too_close_to_delay", "clock_skew",
+        "not_public", "attempts_exhausted", "handoff_time_passed", "link_target_gone")},
+}
+# Where the platform holds the post: what makes a release released, and a set's video its own.
+ON_PLATFORM = ("scheduled", "public", "unlisted", "private", "on_platform")
+
+
+def where_out(item: dict[str, Any]) -> str:
+    """Where one publication is: queued, in_flight, scheduled, public / unlisted / private, on_platform
+    (held for the owner while the platform holds it), unknown (maybe out) or closed."""
+    state = item.get("state")
+    if state in STATE_OUT:
+        return STATE_OUT[state]
+    if state in ("published", "verified"):
+        # An imported or scanned item has no recorded visibility: the channel read is what tells.
+        return item.get("visibility") or "public"
+    if state == "needs_owner":
+        out = NEEDS_OWNER_OUT.get((item.get("needsOwner") or {}).get("reason"), "unknown")
+        if out == "by_ref":
+            return "on_platform" if item.get("platformRef") else "queued"
+        return out
+    raise Refusal(f"a publication in a state this file does not know, {state!r}: read it on the "
+                  "Publishing page and update youtube-records")
+
+
+def _answer_items(doc: Any) -> list[dict[str, Any]]:
+    """The items of a `list-publications` answer, in the CLI's envelope or as its bare data."""
+    if isinstance(doc, dict) and doc.get("success") is False:
+        raise Refusal(f"the list-publications answer is a refusal: {doc.get('error')}")
+    inner = doc.get("data") if isinstance(doc, dict) and isinstance(doc.get("data"), dict) else doc
+    items = inner.get("publications") if isinstance(inner, dict) else None
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise Refusal("not a list-publications answer: it has no publications list")
+    return items
+
+
+def publication_facts(doc: Any) -> list[dict[str, Any]]:
+    """One fact per publication: its set, role, where it is, its video and what it came from."""
+    facts = []
+    for item in _answer_items(doc):
+        key = str(item.get("setKey") or "")
+        m = SET_KEY.match(key)
+        if not m:
+            raise Refusal(f"a publication with a set key this contract does not know: {key!r}")
+        set_kind, spec = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        source = item.get("source") or {}
+        ref = item.get("platformRef") or {}
+        role = str(item.get("role") or "")
+        facts.append({
+            "id": item.get("id"), "set_key": key, "set_kind": set_kind, "spec": spec, "role": role,
+            "destination_id": item.get("destinationId"), "state": item.get("state"), "out": where_out(item),
+            "video_id": ref.get("id"), "url": ref.get("url"),
+            "format": source.get("format") or ROLE_FORMATS.get(re.sub(r"-[0-9]+$", "", role)),
+            "idea": source.get("idea"), "plan": source.get("plan"),
+            "title": (item.get("metadata") or {}).get("title"),
+            "from_this_step": bool(item.get("fromThisStep")),
+            "needs_owner": (item.get("needsOwner") or {}).get("reason"),
+            "cancel_reason": item.get("cancelReason"),
+        })
+    return facts
+
+
+def _load_json(path: str) -> Any:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError) as e:
+        raise Refusal(f"cannot read {path}: {e}") from None
+
+
+def anchor_instant(day: str, hhmm: str, zone: str) -> str:
+    """The release moment: a local date and HH:MM in the profile's zone, as an instant with its offset.
+
+    A local time a clock change skips or repeats is refused: the moment is the owner's to name, never
+    this file's guess.
+    """
+    from zoneinfo import ZoneInfo
+    d = date.fromisoformat(_date("date", day))
+    hh, mm = (int(x) for x in _hhmm("time", hhmm).split(":"))
+    tz = ZoneInfo(_zone("timezone", zone))
+    early = datetime(d.year, d.month, d.day, hh, mm, tzinfo=tz, fold=0)
+    late = datetime(d.year, d.month, d.day, hh, mm, tzinfo=tz, fold=1)
+    if early.utcoffset() != late.utcoffset():
+        raise Refusal(f"{day} {hhmm} in {zone} is skipped or repeated by a clock change: ask the owner for "
+                      "another time")
+    return early.isoformat()
+
+
+def release_state(release: dict[str, Any], facts: list[dict[str, Any]], today: str) -> str:
     """active, lapsed, released or dropped — observations only (CONTRACT.md, rule 17).
 
     lapsed = held and its date has passed: a fact, not a guess that the owner gave up. Only the owner's
-    stop drops a release; nothing is inferred from elapsed time.
+    stop drops a release; nothing is inferred from elapsed time. `facts` are the publications the reader
+    reaches (`publication_facts`): one of this release's own set that the platform holds counts.
     """
     status = release.get("status")
     if status == "dropped":
@@ -928,7 +1109,8 @@ def release_state(release: dict[str, Any], publishes: list[dict[str, Any]], toda
     spec = release.get("spec")
     # A song the distributor shows live is out even when no video of it was ever uploaded: without
     # this a release made only through the distributor stayed active for ever.
-    out = any(p.get("release") == spec for p in publishes) or release.get("distributor_state") == "live"
+    out = any(f.get("set_kind") == "release" and f.get("spec") == spec and f.get("out") in ON_PLATFORM
+              for f in facts) or release.get("distributor_state") == "live"
     if status == "committed" and day <= now and out:
         return "released"
     return "active"
@@ -937,9 +1119,6 @@ def release_state(release: dict[str, Any], publishes: list[dict[str, Any]], toda
 # Words a channel adds around a song's title; they never tell one song from another.
 UPLOAD_NOISE = ("official", "music", "video", "visualizer", "preview", "story", "lyric", "lyrics", "audio",
                 "shorts", "short", "hd", "4k", "mv")
-# Record kinds that give a video to a release or a mix (CONTRACT.md, rule 17). Analytics rows
-# (`studio:`, `watch:`, `velocity:`) name videos but own none, so they exclude nothing.
-OWNING_KINDS = ("publish", "release", "mix", "claim", "youtube")
 FULL_SHARE = 0.8    # a full video runs at least this share of the song
 # and at most this share: a mix or an extended cut carrying the song's name is longer, and is asked.
 FULL_MAX_SHARE = 1.25
@@ -988,87 +1167,58 @@ def _segment_tails(raw: str, song_raw: str) -> list[list[str]]:
     return [_tokens(x.rsplit("\x00", 1)[1]) if "\x00" in x else [] for x in parts if _tokens(x)]
 
 
-# The older per-format rows name their format in the key (`youtube:<Spec id>:full-16x9`); a `publish`
-# record names it in `format`.
-KEY_FORMATS = {"full": "long", "long": "long", "short": "short", "preview": "short"}
-
-
-def _recorded_formats(records_list: list[dict[str, Any]], release: str) -> dict[str, set[str]]:
-    """The formats this release's own records give each video."""
+def _set_formats(facts: list[dict[str, Any]], release: str) -> dict[str, set[str]]:
+    """The formats this release's own set gives each video it holds."""
     named: dict[str, set[str]] = {}
-    for entry in records_list:
-        key = str(entry.get("key") or "")
-        data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
-        parts = key.split(":")
-        if parts[0] == "publish" and data.get("release") == release and data.get("format") in ("long", "short"):
-            fmt = data["format"]
-        elif parts[0] == "youtube" and len(parts) == 3 and parts[1] == release:
-            fmt = KEY_FORMATS.get(parts[2].split("-")[0])
-        else:
-            continue
-        for vid in _video_ids(data) if fmt else []:
-            named.setdefault(vid, set()).add(fmt)
+    for f in facts:
+        if f.get("set_kind") == "release" and f.get("spec") == release and f.get("video_id") \
+                and f.get("format") in ("long", "short"):
+            named.setdefault(f["video_id"], set()).add(f["format"])
     return named
 
 
-def _video_ids(node: Any) -> list[str]:
-    found: list[str] = []
-    if isinstance(node, dict):
-        for k, v in node.items():
-            if k in ("video_id", "videoId") and isinstance(v, str) and VIDEO_ID.match(v):
-                found.append(v)
-            else:
-                found += _video_ids(v)
-    elif isinstance(node, list):
-        for v in node:
-            found += _video_ids(v)
-    return found
+def _owned_ids(records_list: list[dict[str, Any]], release: str, facts: list[dict[str, Any]]
+               ) -> tuple[dict[str, str], dict[str, str], dict[str, dict[str, Any]], dict[str, list[str]]]:
+    """Ids held elsewhere (excluded), ids a mix record gives this release (recorded), ids this
+    release's own set holds (its publications), and this release's that something else holds too
+    (contested: what does).
 
-
-UUID_PART = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-
-
-def _owned_ids(records_list: list[dict[str, Any]], release: str
-               ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, list[str]]]:
-    """Ids the records give to another release or a mix (excluded), to this release (recorded), to no
-    release at all (unattributed: a candidate that goes to the owner, never hidden), and this release's
-    that another record gives elsewhere too (contested: the keys that do)."""
+    A publication owns the video its platform id names, whatever its state: a cancelled item may leave
+    its video private on the channel, an act being settled may already have made one. It is named
+    `publication:<set key>:<role>`. Only the sets the run reaches are seen: its own release's and those
+    of the recipes it declares (the Mix, a refresh); a sibling release's never (a recipe cannot declare
+    itself). Of the memory's records only a mix's songs give a video to a release; the old upload claims,
+    `youtube:` rows and `publish` records own nothing (ADR-689)."""
     excluded: dict[str, str] = {}
     mine: dict[str, str] = {}
-    unattributed: dict[str, str] = {}
+    held: dict[str, dict[str, Any]] = {}
     elsewhere: dict[str, list[str]] = {}
+    for f in facts:
+        vid = f.get("video_id")
+        if not vid or not VIDEO_ID.match(str(vid)):
+            continue
+        if f.get("set_kind") == "release" and f.get("spec") == release:
+            held[vid] = f
+        else:
+            name = f"publication:{f.get('set_key')}:{f.get('role')}"
+            excluded[vid] = name
+            elsewhere.setdefault(vid, []).append(name)
     for entry in records_list:
         key = str(entry.get("key") or "")
         data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
-        kind_name = key.split(":", 1)[0]
-        if kind_name not in OWNING_KINDS:
+        if key.split(":", 1)[0] != "mix":
             continue
-        if kind_name == "mix":
-            for song in data.get("songs") or []:
-                if isinstance(song, dict) and song.get("video_id"):
-                    if song.get("release") == release:
-                        mine[song["video_id"]] = key
-                    else:
-                        excluded[song["video_id"]] = key
-                        elsewhere.setdefault(song["video_id"], []).append(key)
-            if data.get("video_id"):
-                excluded[data["video_id"]] = key
-                elsewhere.setdefault(data["video_id"], []).append(key)
-            continue
-        named = {v for v in (data.get("release"), data.get("spec")) if isinstance(v, str) and v} | \
-            {part for part in key.split(":") if UUID_PART.match(part)}
-        target = mine if release in named else excluded if named else unattributed
-        for vid in _video_ids(data):
-            target[vid] = key
-            if target is excluded:
-                elsewhere.setdefault(vid, []).append(key)
-    contested = {vid: sorted(set(elsewhere[vid])) for vid in mine if vid in elsewhere}
-    for vid in mine:
+        for song in data.get("songs") or []:
+            if isinstance(song, dict) and song.get("video_id"):
+                if song.get("release") == release:
+                    mine[song["video_id"]] = key
+                else:
+                    excluded[song["video_id"]] = key
+                    elsewhere.setdefault(song["video_id"], []).append(key)
+    contested = {vid: sorted(set(elsewhere[vid])) for vid in {*mine, *held} if vid in elsewhere}
+    for vid in {*mine, *held}:
         excluded.pop(vid, None)
-        unattributed.pop(vid, None)
-    for vid in excluded:
-        unattributed.pop(vid, None)
-    return excluded, mine, unattributed, contested
+    return excluded, mine, held, contested
 
 
 def _other_titles(records_list: list[dict[str, Any]], release: str) -> list[tuple[str, list[str]]]:
@@ -1094,8 +1244,9 @@ def _status(v: dict[str, Any], now: datetime) -> str:
 
 
 def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: float, release: str,
-                  records_list: list[dict[str, Any]], performer: str | None = None,
-                  ignore: list[str] | tuple[str, ...] = (), now: str | None = None) -> dict[str, Any]:
+                  records_list: list[dict[str, Any]], publications: list[dict[str, Any]],
+                  performer: str | None = None, ignore: list[str] | tuple[str, ...] = (),
+                  now: str | None = None) -> dict[str, Any]:
     """The channel's uploads that could be this release's videos, each classed full, short or ask.
 
     The song's words must be a contiguous run of whole words of one segment of the title, so "Fly High" is
@@ -1118,9 +1269,9 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
     phrases = [p for w in ignore for p in (_tokens(w), ["".join(_tokens(w))]) if p and p[0]]
     noise = (set(UPLOAD_NOISE) | set(_tokens(performer or "")) | ignored) - set(song)
     at = datetime.fromisoformat((now or datetime.now(timezone.utc).isoformat()).replace("Z", "+00:00"))
-    excluded_ids, mine, unattributed, contested = _owned_ids(records_list, release)
+    excluded_ids, mine, held, contested = _owned_ids(records_list, release, publications)
     others = _other_titles(records_list, release)
-    formats = _recorded_formats(records_list, release)
+    formats = _set_formats(publications, release)
     candidates, excluded = [], []
     singer = [t for t in _tokens(performer or "") if t not in song]
     n = len(song)
@@ -1136,10 +1287,10 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
                 # The song's words run across a separator: found, never missed, and asked.
                 segments, blocks, found = [song], [], (0, 0)
                 split = True
-            elif vid in mine:
-                # A video the records give this release is its own whatever its title says: a channel
-                # titles a teaser in its own words ("High drops Sat" for "Fly High"), and the
-                # record, not the title, says whose it is.
+            elif vid in mine or vid in held:
+                # A video this release's set holds (or a mix record gives it) is its own whatever its
+                # title says: a channel titles a teaser in its own words ("High drops Sat" for "Fly
+                # High"), and the set, not the title, says whose it is.
                 segments, blocks, found = [song], [], (0, 0)
                 split, by_record = False, True
             else:
@@ -1173,7 +1324,7 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
         whole = _tokens(v.get("title") or "")
         names_other = next((t for t, words in others if by_record and
                             any(whole[i:i + len(words)] == words for i in range(len(whole) - len(words) + 1))), None)
-        if seconds is None or vid in unattributed or extra or split or names_other or vid in contested:
+        if seconds is None or extra or split or names_other or vid in contested:
             cls = "ask"
         elif FULL_SHARE * audio_seconds <= seconds <= FULL_MAX_SHARE * audio_seconds:
             cls = "full"
@@ -1186,29 +1337,31 @@ def match_uploads(*, title: str, videos: list[dict[str, Any]], audio_seconds: fl
         # The format a step counts a full video by. A full video of a two-minute song is under YouTube's
         # 180-second Short limit, and reading it as a Short made a public song read as having no full video.
         # So the song's own length decides: from 80 % of it, or over 180 s (never a Short), it is long; a
-        # length unknown counts as long, so in doubt an upload is refused, never doubled. A record of this
-        # release only ever makes a video long: a `long` one is what the release published as its full
-        # video, while a `short` one may be the older scan's guess from the 180-second limit.
+        # length unknown counts as long, so in doubt an upload is refused, never doubled. This set's
+        # publication only ever makes a video long: a `long` one is what the release published as its full
+        # video, while a `short` one may be a scan's mistaken answer recorded for it.
         measured = "long" if seconds is None or seconds > SHORT_SECONDS or seconds >= FULL_SHARE * audio_seconds \
             else "short"
         named = formats.get(vid, set())
         if "long" in named:
-            fmt, fmt_from = "long", "record"
+            fmt, fmt_from = "long", "publication"
         elif named and seconds is None:
-            fmt, fmt_from = "short", "record"  # no length to contradict the record's `short`
+            fmt, fmt_from = "short", "publication"  # no length to contradict the publication's `short`
         else:
-            fmt, fmt_from = measured, ("record" if named and measured == "short" else "length")
+            fmt, fmt_from = measured, ("publication" if named and measured == "short" else "length")
+        pub = held.get(vid)
         candidates.append({"video_id": vid, "title": v.get("title"), "duration_s": seconds, "class": cls,
                            "format": fmt, "format_from": fmt_from,
                            "status": _status(v, at), "published_at": v.get("published_at"),
                            "publish_at": v.get("publish_at"),
                            "story": "(story)" in (v.get("title") or "").casefold(),
+                           "publication": None if pub is None else {k: pub[k] for k in
+                                                                    ("id", "set_key", "role", "state", "out")},
                            "recorded": mine.get(vid), **({"extra_words": extra} if extra else {}),
                            **({"split_by_separator": True} if split else {}),
                            **({"title_without_song": True} if by_record else {}),
                            **({"names_another_release": names_other} if names_other else {}),
-                           **({"also_recorded_by": contested[vid]} if vid in contested else {}),
-                           **({"owned_by_unattributed": unattributed[vid]} if vid in unattributed else {})})
+                           **({"also_recorded_by": contested[vid]} if vid in contested else {})})
     return {"title": title, "audio_seconds": audio_seconds, "release": release, "candidates": candidates,
             "excluded": excluded}
 
@@ -1260,7 +1413,6 @@ def pitch_plan(
     open_claims: list[dict[str, Any]],
     reservation: dict[str, Any] | None,
     releases: list[dict[str, Any]],
-    publishes: list[dict[str, Any]] | None = None,
     candidate: str | None = None,
 ) -> dict[str, Any]:
     """The pitch plan: one computation for what Create Music Release promises and what Pitch does.
@@ -1271,9 +1423,11 @@ def pitch_plan(
 
     `open_claims` are Pitch's slot claims still claimed (in flight or stale): each counts as a pitch on
     its claim day of the reserved release until it is resolved.
+
+    It takes no publications: a release's state is read here only for `dropped` and for dates still
+    ahead, and what went out changes neither.
     """
     now = _day(today)
-    publishes = publishes or []
     by_spec = {r["spec"]: r for r in releases}
 
     # Every pitch that may have happened: its day and its release day.
@@ -1310,7 +1464,7 @@ def pitch_plan(
         rel = by_spec.get(spec)
         if rel is None:
             return {"state": "free", "why": "its release record is gone", "spec": spec}
-        if release_state(rel, publishes, today) == "dropped":
+        if release_state(rel, [], today) == "dropped":
             return {"state": "free", "why": "its release was dropped", "spec": spec}
         if consent(rel) != "yes":
             return {"state": "free", "why": "the owner withdrew the consent", "spec": spec}
@@ -1325,7 +1479,7 @@ def pitch_plan(
     def first_free_release_day(at_least: date, exclude: str | None) -> date:
         taken = {
             _day(r["date"]) for r in releases
-            if r["spec"] != exclude and release_state(r, publishes, today) == "active"
+            if r["spec"] != exclude and release_state(r, [], today) == "active"
         }
         d = at_least
         while d.weekday() != RELEASE_WEEKDAY or d in taken:
@@ -1415,7 +1569,7 @@ def parser() -> argparse.ArgumentParser:
     up.add_argument("--spec-task-id", help="this run's step, when known")
     st = sub.add_parser("state", help="active, lapsed, released or dropped, for a release record")
     st.add_argument("--data", required=True, help="the release record's data as JSON")
-    st.add_argument("--publishes", help="a JSON file: the publish records' data (a list)")
+    st.add_argument("--publications", help="a JSON file: the run's `list-publications` answer")
     st.add_argument("--today", help="YYYY-MM-DD in profile:channel's timezone (default: today, UTC)")
     pp = sub.add_parser("pitch-plan", help="the pitch plan: reservation, windows, and an offer")
     pp.add_argument("--today", required=True, help="YYYY-MM-DD in profile:channel's timezone")
@@ -1424,13 +1578,15 @@ def parser() -> argparse.ArgumentParser:
     pp.add_argument("--open-claims", help="a JSON file: [{\"claim_day\": D}] for slot claims still claimed")
     pp.add_argument("--reservation", help="the pitch_reservation record's data as JSON (absent: none)")
     pp.add_argument("--releases", required=True, help="a JSON file: the release records' data (a list)")
-    pp.add_argument("--publishes", help="a JSON file: the publish records' data (a list)")
     pp.add_argument("--candidate", help="a release's Spec id: what to offer it")
     mu = sub.add_parser("match-uploads", help="which of the channel's uploads are this release's videos")
     mu.add_argument("--title", required=True, help="the song's title (release.title)")
     mu.add_argument("--audio-seconds", type=float, required=True, help="the song's own length")
     mu.add_argument("--uploads-file", required=True,
                     help="youtube-data's `uploads --with-stats` answer (its videos carry the status)")
+    mu.add_argument("--publications-file",
+                    help="the run's `ai-integration list-publications` answer (required): its own set and the "
+                         "sets of the recipes it declares")
     mu.add_argument("--records-file", help="a JSON file: the memory's records, [{key, data}]")
     mu.add_argument("--release", required=True, help="this release's Spec id")
     mu.add_argument("--performer", help="the performer's name, dropped from titles")
@@ -1441,6 +1597,12 @@ def parser() -> argparse.ArgumentParser:
     vp = sub.add_parser("validate", help="check a stored record")
     vp.add_argument("--key", required=True)
     vp.add_argument("--data", required=True, help="the record's data as JSON")
+    an = sub.add_parser("anchor", help="the release moment as an instant, for `write release_anchor --at`")
+    an.add_argument("--date", required=True, help="the release record's date")
+    an.add_argument("--time", required=True, help="the release record's time, local HH:MM")
+    an.add_argument("--timezone", required=True, help="profile:channel's timezone")
+    pb = sub.add_parser("publications", help="a saved `list-publications` answer, read as where each post is")
+    pb.add_argument("--file", required=True, help="the answer, as `ai-integration list-publications` printed it")
     return p
 
 
@@ -1491,8 +1653,14 @@ def main(argv: list[str] | None = None) -> int:
             out = {"ok": True, **pitch_plan(
                 today=_date("today", args.today), lead_days=args.lead_days, pitched=load(args.pitched),
                 open_claims=load(args.open_claims), reservation=reservation, releases=load(args.releases),
-                publishes=load(args.publishes), candidate=args.candidate)}
+                candidate=args.candidate)}
         elif args.command == "match-uploads":
+            # Without the publications every video the queue holds for another set would read as this
+            # release's or nobody's, and the scan would propose again what is already out.
+            if not args.publications_file:
+                raise Refusal("--publications-file is required: save `ai-integration list-publications` "
+                              "(no filter) and pass it")
+            facts = publication_facts(_load_json(args.publications_file))
             try:
                 uploads = json.load(open(args.uploads_file, encoding="utf-8"))
                 recs = json.load(open(args.records_file, encoding="utf-8")) if args.records_file else []
@@ -1510,10 +1678,12 @@ def main(argv: list[str] | None = None) -> int:
                 raise Refusal("the uploads file has no videos with their status: list them with "
                               "`data_api.py uploads --with-stats`")
             out = {"ok": True, **match_uploads(title=args.title, videos=videos, audio_seconds=args.audio_seconds,
-                                               release=args.release, records_list=recs,
+                                               release=args.release, records_list=recs, publications=facts,
                                                performer=args.performer, ignore=args.ignore, now=args.now),
                    # The exact inputs, so a scan can refuse a match made from another list or without records.
                    "uploads_sha256": _file_sha256(args.uploads_file),
+                   "publications_sha256": _file_sha256(args.publications_file),
+                   "publications_count": len(facts),
                    "records_sha256": _file_sha256(args.records_file) if args.records_file else None,
                    "records_count": len(recs)}
         elif args.command == "consent":
@@ -1525,11 +1695,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "state":
             try:
                 rel = json.loads(args.data)
-                pubs = json.load(open(args.publishes, encoding="utf-8")) if args.publishes else []
-            except (OSError, json.JSONDecodeError) as e:
-                raise Refusal(f"cannot read the input: {e}") from None
+            except json.JSONDecodeError as e:
+                raise Refusal(f"--data is not JSON: {e}") from None
+            facts = publication_facts(_load_json(args.publications)) if args.publications else []
             today = args.today or datetime.now(timezone.utc).date().isoformat()
-            out = {"ok": True, "state": release_state(rel, pubs if isinstance(pubs, list) else [], today)}
+            out = {"ok": True, "state": release_state(rel, facts, today)}
+        elif args.command == "anchor":
+            out = {"ok": True, "at": anchor_instant(args.date, args.time, args.timezone)}
+        elif args.command == "publications":
+            out = {"ok": True, "facts": publication_facts(_load_json(args.file))}
         else:
             raw = {k: v for k, v in vars(args).items() if k not in RUN_FLAGS and v is not None}
             if args.command == "key":

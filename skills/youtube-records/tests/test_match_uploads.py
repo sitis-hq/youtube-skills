@@ -31,9 +31,12 @@ def video(vid: str, title: str, seconds: float | None, privacy: str = "public", 
             "upload_status": "processed", "publish_at": publish_at, "published_at": published_at}
 
 
-def match(videos: list[dict], recs: list[dict] | None = None, **kw) -> dict:
+def match(videos: list[dict], recs: list[dict] | None = None, publications: list[dict] | None = None,
+          **kw) -> dict:
     return records.match_uploads(title="Fly High", videos=videos, audio_seconds=AUDIO, release=SPEC,
-                                 records_list=recs or [], performer="Neon Hearts", now=NOW, **kw)
+                                 records_list=recs or [], performer="Neon Hearts", now=NOW,
+                                 publications=records.publication_facts({"publications": publications or []}),
+                                 **kw)
 
 
 def ids(out: dict, cls: str | None = None) -> list[str]:
@@ -58,7 +61,7 @@ class WholeTokens(unittest.TestCase):
     def test_a_song_whose_title_holds_an_ignored_word_keeps_it(self):
         out = records.match_uploads(title="Music Box", videos=[video("aaaaaaaaaa1", "Music Box (Visualizer)", 199),
                                                                video("aaaaaaaaaa2", "Box", 199)],
-                                    audio_seconds=AUDIO, release=SPEC, records_list=[], now=NOW)
+                                    audio_seconds=AUDIO, release=SPEC, records_list=[], publications=[], now=NOW)
         self.assertEqual(ids(out), ["aaaaaaaaaa1"])
 
     def test_a_genre_word_given_to_ignore_is_ignored_beside_the_title(self):
@@ -89,7 +92,7 @@ class WholeTitle(unittest.TestCase):
     # Inside the title's own words it is a word of another song (review 3, H3): "Love Story" is not "Love".
     def song(self, title: str, *videos: dict) -> dict:
         out = records.match_uploads(title=title, videos=list(videos), audio_seconds=190, release=SPEC,
-                                    records_list=[], performer="Neon Hearts", now=NOW)
+                                    records_list=[], publications=[], performer="Neon Hearts", now=NOW)
         return {c["video_id"]: (c["class"], c.get("extra_words")) for c in out["candidates"]}
 
     def test_a_noise_word_inside_the_title_is_another_songs_word(self):
@@ -115,7 +118,7 @@ class WholeTitle(unittest.TestCase):
     def test_the_songs_words_split_by_a_separator_are_still_found_and_asked(self):
         # Never "not found" on a split: a missed upload would read as "not out".
         out = records.match_uploads(title="Fly High", videos=[video("aaaaaaaaaa1", "Fly - High", 195)],
-                                    audio_seconds=190, release=SPEC, records_list=[], now=NOW)
+                                    audio_seconds=190, release=SPEC, records_list=[], publications=[], now=NOW)
         self.assertEqual([(c["class"], c.get("split_by_separator")) for c in out["candidates"]], [("ask", True)])
 
     def test_a_song_whose_title_holds_a_separator_keeps_it(self):
@@ -140,7 +143,7 @@ class Length(unittest.TestCase):
     def test_a_short_song_never_makes_a_long_short(self):
         # A 100 s song: a 70 s clip is over half of it, so it is asked, not taken as a Short.
         out = records.match_uploads(title="Fly High", videos=[video("aaaaaaaaaa1", "Fly High", 70)],
-                                    audio_seconds=100, release=SPEC, records_list=[], now=NOW)
+                                    audio_seconds=100, release=SPEC, records_list=[], publications=[], now=NOW)
         self.assertEqual(out["candidates"][0]["class"], "ask")
 
     def test_the_story_marker_is_reported(self):
@@ -161,93 +164,111 @@ class Status(unittest.TestCase):
                           "aaaaaaaaaa4": "private", "aaaaaaaaaa5": "unlisted"})
 
 
-class Excluded(unittest.TestCase):
-    """Only an id a record gives to another release or to a mix is excluded.
+def pub(vid: str, set_key: str = f"release:{SPEC}", role: str = "full-16x9", fmt: str | None = None,
+        state: str = "published") -> dict:
+    """One item of a `list-publications` answer that the platform holds as `vid`."""
+    return {"id": f"pub-{vid}", "setKey": set_key, "destinationId": "dest", "role": role, "state": state,
+            "source": {"idea": None, "plan": None, "format": fmt}, "needsOwner": None,
+            "platformRef": {"id": vid, "url": None}, "visibility": None, "timing": {"kind": "on_approval"}}
 
-    A record that names a video and no release (a publish written before `release` existed, an upload
-    claim keyed by the file's digest) proves nothing about whose video it is: hiding it would turn a
-    record into "not out", so it stays a candidate and goes to the owner.
+
+class Excluded(unittest.TestCase):
+    """Only an id a publication gives to another set, or a mix record to another release, is excluded.
+
+    What went out is the publications' (ADR-689): an id this release's own set holds is its whatever
+    the title says, and an id another set holds (another release, the Mix, a refresh of this song) is
+    that set's. An old upload claim, a `youtube:` row or a `publish` record owns nothing any more: such
+    a video is a plain candidate, matched by its title, and the owner settles it.
     """
 
-    def test_ids_other_records_own_are_excluded_and_this_releases_own_are_kept(self):
+    def test_ids_other_sets_hold_are_excluded_and_this_sets_own_are_kept(self):
+        pubs = [pub("bbbbbbbbbb1", f"release:{OTHER}"),
+                pub("bbbbbbbbbb3", role="short-9x16"),
+                pub("bbbbbbbbbb5", f"mix:{MIX}", "mix-long"),
+                pub("bbbbbbbbbb9", f"refresh:{MIX}:1"),
+                pub("bbbbbbbbbc2", state="handed_off")]
         recs = [
-            {"key": "publish:bbbbbbbbbb1", "data": {"video_id": "bbbbbbbbbb1", "release": OTHER}},
-            {"key": "publish:bbbbbbbbbb2", "data": {"video_id": "bbbbbbbbbb2"}},  # names no release
-            {"key": "publish:bbbbbbbbbb3", "data": {"video_id": "bbbbbbbbbb3", "release": SPEC}},
-            {"key": f"release:{OTHER}", "data": {"spec": OTHER, "video_id": "bbbbbbbbbb4"}},
-            {"key": f"mix:{MIX}", "data": {"spec": MIX, "video_id": "bbbbbbbbbb5", "songs": [
+            {"key": f"mix:{MIX}", "data": {"spec": MIX, "songs": [
                 {"release": SPEC, "title": "Fly High", "duration": 199, "video_id": "bbbbbbbbbb6"},
                 {"release": OTHER, "title": "Fly High Home", "duration": 199, "video_id": "bbbbbbbbbb7"}]}},
+            # Old rows of the uploading recipes own nothing now.
+            {"key": "publish:bbbbbbbbbb2", "data": {"video_id": "bbbbbbbbbb2", "release": OTHER}},
             {"key": "claim:upload:video:abcdef123456", "data": {"result": {"video_id": "bbbbbbbbbb8"}}},
-            {"key": f"youtube:{OTHER}:long", "data": {"video_id": "bbbbbbbbbb9"}},
-            {"key": f"youtube:{SPEC}:short", "data": {"video_id": "bbbbbbbbbc0"}},
-            # A studio row names a video of the channel but no release: it excludes nothing.
+            {"key": f"youtube:{OTHER}:long", "data": {"video_id": "bbbbbbbbbb4"}},
+            {"key": f"release:{OTHER}", "data": {"spec": OTHER, "video_id": "bbbbbbbbbc0"}},
             {"key": "studio:bbbbbbbbbc1", "data": {"video_id": "bbbbbbbbbc1"}},
         ]
         vids = [video(f"bbbbbbbbb{n}", "Fly High (Official Music Video)", 199)
-                for n in ("b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "c0", "c1")]
-        out = match(vids, recs)
-        self.assertEqual(ids(out), ["bbbbbbbbbb2", "bbbbbbbbbb3", "bbbbbbbbbb6", "bbbbbbbbbb8", "bbbbbbbbbc0",
-                                    "bbbbbbbbbc1"])
-        self.assertEqual(sorted(e["video_id"] for e in out["excluded"]),
-                         ["bbbbbbbbbb1", "bbbbbbbbbb4", "bbbbbbbbbb5", "bbbbbbbbbb7", "bbbbbbbbbb9"])
+                for n in ("b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "c0", "c1", "c2")]
+        out = match(vids, recs, publications=pubs)
+        self.assertEqual(ids(out), ["bbbbbbbbbb2", "bbbbbbbbbb3", "bbbbbbbbbb4", "bbbbbbbbbb6", "bbbbbbbbbb8",
+                                    "bbbbbbbbbc0", "bbbbbbbbbc1", "bbbbbbbbbc2"])
+        self.assertEqual({e["video_id"]: e["owned_by"] for e in out["excluded"]},
+                         {"bbbbbbbbbb1": f"publication:release:{OTHER}:full-16x9",
+                          "bbbbbbbbbb5": f"publication:mix:{MIX}:mix-long",
+                          "bbbbbbbbbb7": f"mix:{MIX}",
+                          "bbbbbbbbbb9": f"publication:refresh:{MIX}:1:full-16x9"})
         by_id = {c["video_id"]: c for c in out["candidates"]}
-        self.assertEqual(by_id["bbbbbbbbbb3"]["recorded"], "publish:bbbbbbbbbb3")
-        self.assertIsNone(by_id["bbbbbbbbbc1"]["recorded"])
-        for vid in ("bbbbbbbbbb2", "bbbbbbbbbb8"):
-            self.assertEqual(by_id[vid]["class"], "ask", vid)
+        self.assertEqual(by_id["bbbbbbbbbb3"]["publication"],
+                         {"id": "pub-bbbbbbbbbb3", "set_key": f"release:{SPEC}", "role": "short-9x16",
+                          "state": "published", "out": "public"})
+        self.assertEqual(by_id["bbbbbbbbbc2"]["publication"]["out"], "scheduled")
+        self.assertEqual(by_id["bbbbbbbbbb6"]["recorded"], f"mix:{MIX}")
+        for vid in ("bbbbbbbbbb2", "bbbbbbbbbb4", "bbbbbbbbbb8", "bbbbbbbbbc0", "bbbbbbbbbc1"):
+            self.assertIsNone(by_id[vid]["publication"], vid)
             self.assertIsNone(by_id[vid]["recorded"], vid)
-        self.assertEqual(by_id["bbbbbbbbbb2"]["owned_by_unattributed"], "publish:bbbbbbbbbb2")
-        self.assertEqual(by_id["bbbbbbbbbb8"]["owned_by_unattributed"], "claim:upload:video:abcdef123456")
+            self.assertNotIn("owned_by_unattributed", by_id[vid], vid)
 
-    def test_a_video_the_records_give_this_release_is_its_whatever_its_title_says(self):
-        # The dry scan of 2026-12-09: a release's preview, recorded as its own, was titled with the song's
-        # name cut short (its first word left out), so the title match never saw it and the scan had the
-        # record's video as not this release's.
-        recs = [{"key": "publish:dddddddddd1", "data": {"video_id": "dddddddddd1", "release": SPEC,
-                                                        "format": "short"}}]
+    def test_a_video_this_set_holds_is_its_whatever_its_title_says(self):
+        # The dry scan of 2026-12-09: a release's preview was titled with the song's name cut short (its
+        # first word left out), so the title match never saw it.
         out = match([video("dddddddddd1", "Neon Hearts – High drops Sat", 31),
-                     video("dddddddddd2", "Neon Hearts – High drops Sat", 31)], recs)
-        self.assertEqual(ids(out), ["dddddddddd1"])  # the unrecorded twin is still no candidate
+                     video("dddddddddd2", "Neon Hearts – High drops Sat", 31)],
+                    publications=[pub("dddddddddd1", role="preview-9x16", fmt="short")])
+        self.assertEqual(ids(out), ["dddddddddd1"])  # the twin the queue does not hold is still no candidate
         got = out["candidates"][0]
-        self.assertEqual((got["recorded"], got["class"], got["status"], got.get("title_without_song")),
-                         ("publish:dddddddddd1", "short", "public", True))
+        self.assertEqual((got["publication"]["role"], got["class"], got["status"], got.get("title_without_song")),
+                         ("preview-9x16", "short", "public", True))
 
-    def test_a_video_the_records_give_another_release_stays_out_whatever_its_title(self):
-        recs = [{"key": "publish:dddddddddd3", "data": {"video_id": "dddddddddd3", "release": OTHER}}]
-        out = match([video("dddddddddd3", "Neon Hearts – High drops Sat", 31)], recs)
+    def test_a_video_another_set_holds_stays_out_whatever_its_title(self):
+        out = match([video("dddddddddd3", "Neon Hearts – High drops Sat", 31)],
+                    publications=[pub("dddddddddd3", f"mix:{MIX}", "mix-long")])
         self.assertEqual((ids(out), out["excluded"]), ([], []))
 
-    def test_a_recorded_video_titled_as_another_release_is_asked(self):
-        # A record is stronger than a title, but not proof: an id written by an earlier wrong match or by
-        # hand would make the release's video out with no title check at all. A title that names another
-        # release of the recipe is the record and the title disagreeing, which the owner settles.
-        recs = [{"key": "publish:dddddddddd1", "data": {"video_id": "dddddddddd1", "release": SPEC}},
-                {"key": f"release:{OTHER}", "data": {"spec": OTHER, "title": "Paper Moon"}}]
-        out = match([video("dddddddddd1", "Neon Hearts – Paper Moon (Official Video)", 199)], recs)
+    def test_a_held_video_titled_as_another_release_is_asked(self):
+        # The set holding it is stronger than a title, but a recorded scan answer can be wrong: a title
+        # that names another release of the recipe is the two disagreeing, which the owner settles.
+        recs = [{"key": f"release:{OTHER}", "data": {"spec": OTHER, "title": "Paper Moon"}}]
+        out = match([video("dddddddddd1", "Neon Hearts – Paper Moon (Official Video)", 199)], recs,
+                    publications=[pub("dddddddddd1")])
         got = out["candidates"][0]
         self.assertEqual((got["class"], got.get("names_another_release")), ("ask", "Paper Moon"))
 
-    def test_a_video_recorded_for_two_releases_is_asked(self):
-        # Two records give the same video to two releases: whichever release scans first would take it
-        # with nothing to say the other is wrong.
-        recs = [{"key": "publish:dddddddddd1", "data": {"video_id": "dddddddddd1", "release": SPEC}},
-                {"key": "publish:dddddddddd1:x", "data": {"video_id": "dddddddddd1", "release": OTHER}}]
+    def test_a_video_two_sets_hold_is_asked(self):
+        pubs = [pub("dddddddddd1"), pub("dddddddddd1", f"mix:{MIX}", "mix-long")]
         for title in ("Neon Hearts – Fly High (Official Video)", "Neon Hearts – High drops Sat"):
-            out = match([video("dddddddddd1", title, 199)], recs)
+            out = match([video("dddddddddd1", title, 199)], publications=pubs)
             got = out["candidates"][0]
-            self.assertEqual((got["class"], got.get("also_recorded_by")), ("ask", ["publish:dddddddddd1:x"]), title)
+            self.assertEqual((got["class"], got.get("also_recorded_by")),
+                             ("ask", [f"publication:mix:{MIX}:mix-long"]), title)
 
-    def test_a_video_uploaded_by_a_run_that_failed_after_the_upload_is_asked_never_hidden(self):
-        # The shape of a release whose "Distribute video to YouTube" uploaded the full video and then
-        # failed: the upload claim holds the id, and no publish record names the release.
-        recs = [{"key": "claim:upload:video:0123456789abcdef", "data": {"status": "committed",
-                                                                        "result": {"video_id": "cccccccccc1"}}}]
+    def test_a_set_owns_its_video_whatever_the_items_state(self):
+        # A scheduled video dropped by a re-plan closes as cancelled and stays private on the channel
+        # (ADR-694); an act being settled may already have made its video. Either is still that set's.
+        for state in ("cancelled", "settling", "needs_owner"):
+            with self.subTest(state=state):
+                out = match([video("dddddddddd4", "Fly High (Official Video)", 199, "private")],
+                            publications=[pub("dddddddddd4", f"release:{OTHER}", state=state)])
+                self.assertEqual([e["video_id"] for e in out["excluded"]], ["dddddddddd4"])
+
+    def test_a_video_the_queue_does_not_hold_is_a_plain_candidate(self):
+        # An upload the old recipe made and never recorded, or one posted by hand: no publication holds it,
+        # so the step matches it by title and the owner says whose it is before anything is recorded.
         out = match([video("cccccccccc1", "Fly High (Official Music Video)", 199, "private",
-                           "2027-02-12T19:00:00Z")], recs)
+                           "2027-02-12T19:00:00Z")])
         self.assertEqual(out["excluded"], [])
-        self.assertEqual([(c["video_id"], c["class"], c["status"]) for c in out["candidates"]],
-                         [("cccccccccc1", "ask", "scheduled")])
+        self.assertEqual([(c["video_id"], c["class"], c["status"], c["publication"]) for c in out["candidates"]],
+                         [("cccccccccc1", "full", "scheduled", None)])
 
 
 class MixLength(unittest.TestCase):
@@ -268,60 +289,84 @@ class Cli(unittest.TestCase):
             code = records.main(list(argv))
         return code, json.loads(buf.getvalue())
 
-    def test_the_command_reads_the_uploads_with_their_status_and_the_records(self):
+    def files(self, videos: list[dict], publications: list[dict] | None = None) -> Path:
         d = Path(tempfile.mkdtemp())
         (d / "uploads.json").write_text(json.dumps({"ok": True, "channel_id": "UC" + "a" * 22, "items": [],
-                                                    "videos": [video("aaaaaaaaaa1", "Fly High", 199)]}))
+                                                    "videos": videos}))
+        (d / "pubs.json").write_text(json.dumps({"success": True, "command": "list-publications",
+                                                 "data": {"publications": publications or []}}))
+        return d
+
+    def test_the_command_reads_the_uploads_the_publications_and_the_records(self):
+        d = self.files([video("aaaaaaaaaa1", "Fly High", 199), video("aaaaaaaaaa2", "Fly High", 199)],
+                       [pub("aaaaaaaaaa2", f"mix:{MIX}", "mix-long")])
         (d / "records.json").write_text(json.dumps([]))
         code, out = self.run_cli("match-uploads", "--title", "Fly High", "--audio-seconds", "200",
-                                 "--uploads-file", str(d / "uploads.json"), "--records-file", str(d / "records.json"),
-                                 "--release", SPEC, "--now", NOW)
-        self.assertEqual((code, ids(out, "full")), (0, ["aaaaaaaaaa1"]))
+                                 "--uploads-file", str(d / "uploads.json"), "--publications-file", str(d / "pubs.json"),
+                                 "--records-file", str(d / "records.json"), "--release", SPEC, "--now", NOW)
+        self.assertEqual((code, ids(out, "full"), [e["video_id"] for e in out["excluded"]]),
+                         (0, ["aaaaaaaaaa1"], ["aaaaaaaaaa2"]))
+
+    def test_without_the_publications_the_scan_is_refused(self):
+        # Read without them, every video the queue holds for another set would look like this release's
+        # or like nobody's: the scan would propose again what is already out.
+        d = self.files([video("aaaaaaaaaa1", "Fly High", 199)])
+        code, out = self.run_cli("match-uploads", "--title", "Fly High", "--audio-seconds", "200",
+                                 "--uploads-file", str(d / "uploads.json"), "--release", SPEC)
+        self.assertEqual(code, 2)
+        (d / "bad.json").write_text(json.dumps({"success": False, "error": {"message": "refused"}}))
+        code, out = self.run_cli("match-uploads", "--title", "Fly High", "--audio-seconds", "200",
+                                 "--uploads-file", str(d / "uploads.json"), "--publications-file", str(d / "bad.json"),
+                                 "--release", SPEC)
+        self.assertEqual(code, 2, out)
 
     def test_the_answer_names_the_exact_files_it_was_made_from(self):
         # The scan checks these against the files it is given, so a match made from another list, or
         # without the records, cannot be passed off as this one.
         import hashlib
-        d = Path(tempfile.mkdtemp())
-        up = d / "uploads.json"
-        up.write_text(json.dumps({"ok": True, "items": [], "videos": [video("aaaaaaaaaa1", "Fly High", 199)]}))
+        d = self.files([video("aaaaaaaaaa1", "Fly High", 199)], [pub("aaaaaaaaaa9")])
         rec = d / "records.json"
-        rec.write_text(json.dumps([{"key": "publish:aaaaaaaaaa9", "data": {"video_id": "aaaaaaaaaa9"}}]))
+        rec.write_text(json.dumps([{"key": f"release:{OTHER}", "data": {"spec": OTHER, "title": "Paper Moon"}}]))
+        up, pubs = d / "uploads.json", d / "pubs.json"
         code, out = self.run_cli("match-uploads", "--title", "Fly High", "--audio-seconds", "200",
-                                 "--uploads-file", str(up), "--records-file", str(rec), "--release", SPEC)
+                                 "--uploads-file", str(up), "--publications-file", str(pubs),
+                                 "--records-file", str(rec), "--release", SPEC)
         self.assertEqual(code, 0, out)
         self.assertEqual(out["uploads_sha256"], hashlib.sha256(up.read_bytes()).hexdigest())
+        self.assertEqual(out["publications_sha256"], hashlib.sha256(pubs.read_bytes()).hexdigest())
+        self.assertEqual(out["publications_count"], 1)
         self.assertEqual(out["records_sha256"], hashlib.sha256(rec.read_bytes()).hexdigest())
         self.assertEqual(out["records_count"], 1)
         code, out = self.run_cli("match-uploads", "--title", "Fly High", "--audio-seconds", "200",
-                                 "--uploads-file", str(up), "--release", SPEC)
+                                 "--uploads-file", str(up), "--publications-file", str(pubs), "--release", SPEC)
         self.assertIsNone(out["records_sha256"])
 
     def test_a_records_file_of_an_unknown_shape_is_refused_never_read_as_empty(self):
-        d = Path(tempfile.mkdtemp())
-        (d / "uploads.json").write_text(json.dumps({"videos": [video("aaaaaaaaaa1", "Fly High", 199)]}))
-        for shape in ({"items": [{"key": "publish:x", "data": {}}]}, "records", [{"data": {}}], 5):
+        d = self.files([video("aaaaaaaaaa1", "Fly High", 199)])
+        for shape in ({"items": [{"key": "mix:x", "data": {}}]}, "records", [{"data": {}}], 5):
             (d / "records.json").write_text(json.dumps(shape))
             code, out = self.run_cli("match-uploads", "--title", "Fly High", "--audio-seconds", "200",
                                      "--uploads-file", str(d / "uploads.json"),
+                                     "--publications-file", str(d / "pubs.json"),
                                      "--records-file", str(d / "records.json"), "--release", SPEC)
             self.assertEqual(code, 2, (shape, out))
             self.assertIn("records file", out["error"])
 
     def test_uploads_without_their_status_are_refused(self):
-        d = Path(tempfile.mkdtemp())
+        d = self.files([])
         (d / "uploads.json").write_text(json.dumps({"ok": True, "items": [{"video_id": "aaaaaaaaaa1"}]}))
         code, out = self.run_cli("match-uploads", "--title", "Fly High", "--audio-seconds", "200",
-                                 "--uploads-file", str(d / "uploads.json"), "--release", SPEC)
+                                 "--uploads-file", str(d / "uploads.json"), "--publications-file", str(d / "pubs.json"),
+                                 "--release", SPEC)
         self.assertEqual(code, 2)
         self.assertIn("--with-stats", out["error"])
 
     def test_an_empty_title_or_a_length_of_zero_is_refused(self):
-        d = Path(tempfile.mkdtemp())
-        (d / "uploads.json").write_text(json.dumps({"videos": []}))
+        d = self.files([])
         for title, seconds in (("!!", "200"), ("Fly High", "0")):
             code, _ = self.run_cli("match-uploads", "--title", title, "--audio-seconds", seconds,
-                                   "--uploads-file", str(d / "uploads.json"), "--release", SPEC)
+                                   "--uploads-file", str(d / "uploads.json"),
+                                   "--publications-file", str(d / "pubs.json"), "--release", SPEC)
             self.assertEqual(code, 2, (title, seconds))
 
 
@@ -333,14 +378,10 @@ SHORT_SONGS = ((149.2, 150, "Melodic Emo-Trap"), (125.6, 126, "Melodic Trap"), (
                (123.6, 124, "Club Trap"))
 
 
-def publish(vid: str, fmt: str, release: str = SPEC) -> dict:
-    return {"key": f"publish:{vid}", "data": {"v": 1, "video_id": vid, "release": release, "format": fmt,
-                                             "title": "Test Artist – Night Bus", "source": "Create Music Release"}}
-
-
-def night_bus(videos: list[dict], recs: list[dict] | None = None, seconds: float = 149.2, **kw) -> dict:
+def night_bus(videos: list[dict], pubs: list[dict] | None = None, seconds: float = 149.2, **kw) -> dict:
     return records.match_uploads(title="Night Bus", videos=videos, audio_seconds=seconds, release=SPEC,
-                                 records_list=recs or [], performer="Test Artist", now=NOW, **kw)
+                                 records_list=[], performer="Test Artist", now=NOW,
+                                 publications=records.publication_facts({"publications": pubs or []}), **kw)
 
 
 class Format(unittest.TestCase):
@@ -348,48 +389,46 @@ class Format(unittest.TestCase):
 
     A recorded full video under three minutes was read as a Short: the format was guessed from YouTube's
     180-second Short limit wherever the class was `ask`, and a subgenre after the title makes the class
-    `ask`. The scan then saw no full video for a public song and answered "upload". A record that gives
-    the release the video names its format, and that is what the release published; without one, the
-    format is measured against the song's own length, never against 180 s alone.
+    `ask`. The scan then saw no full video for a public song and answered "upload". A publication of this
+    release's set names its format (its source's, or its role's), and that is what the release
+    published; without one, the format is measured against the song's own length, never against 180 s
+    alone.
     """
 
     def by_id(self, out: dict) -> dict:
         return {c["video_id"]: (c["format"], c["format_from"]) for c in out["candidates"]}
 
-    def test_a_recorded_full_video_is_long_whatever_its_length_or_its_title(self):
+    def test_a_full_video_of_this_set_is_long_whatever_its_length_or_its_title(self):
         for song, seconds, sub in SHORT_SONGS:
             with self.subTest(sub=sub, seconds=seconds):
                 out = night_bus([video("aaaaaaaaaa1", f"Test Artist – Night Bus (Official Music Video) {sub}",
-                                       seconds)], [publish("aaaaaaaaaa1", "long")], song)
-                self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "record")})
+                                       seconds)], [pub("aaaaaaaaaa1")], song)
+                self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "publication")})
 
-    def test_a_recorded_short_stays_short(self):
+    def test_a_short_of_this_set_stays_short(self):
         out = night_bus([video("aaaaaaaaaa1", "Test Artist – Night Bus (Visualizer) Melodic Trap", 61)],
-                        [publish("aaaaaaaaaa1", "short")])
-        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("short", "record")})
+                        [pub("aaaaaaaaaa1", role="short-9x16")])
+        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("short", "publication")})
 
-    def test_the_older_per_format_rows_name_their_format_in_the_key(self):
-        recs = [{"key": f"youtube:{SPEC}:full-16x9", "data": {"videoId": "aaaaaaaaaa1"}},
-                {"key": f"youtube:{SPEC}:full", "data": {"videoId": "aaaaaaaaaa2"}},
-                {"key": f"youtube:{SPEC}:short-9x16", "data": {"videoId": "aaaaaaaaaa3"}},
-                {"key": f"youtube:{SPEC}:preview-9x16", "data": {"videoId": "aaaaaaaaaa4"}}]
-        out = night_bus([video(f"aaaaaaaaaa{n}", "Test Artist – Night Bus (Official Music Video) Club Trap", seconds)
-                         for n, seconds in ((1, 150), (2, 150), (3, 61), (4, 31))], recs)
-        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "record"), "aaaaaaaaaa2": ("long", "record"),
-                                           "aaaaaaaaaa3": ("short", "record"), "aaaaaaaaaa4": ("short", "record")})
+    def test_the_source_format_names_it_before_the_role(self):
+        # The census hands an old post's format in its source, and gives a second post of one role
+        # `<role>-2` (ADR-814): the role's format holds for it too.
+        out = night_bus([video("aaaaaaaaaa1", "Night Bus", 61), video("aaaaaaaaaa2", "Night Bus", 31),
+                         video("aaaaaaaaaa3", "Night Bus", 61)],
+                        [pub("aaaaaaaaaa1", role="short-9x16", fmt="long"),
+                         pub("aaaaaaaaaa2", role="preview-9x16-2"),
+                         pub("aaaaaaaaaa3", role="teaser")])
+        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "publication"),
+                                           "aaaaaaaaaa2": ("short", "publication"),
+                                           "aaaaaaaaaa3": ("short", "length")})
 
-    def test_records_that_disagree_give_long(self):
-        recs = [publish("aaaaaaaaaa1", "long"), {"key": f"youtube:{SPEC}:short-9x16", "data": {"videoId": "aaaaaaaaaa1"}}]
-        out = night_bus([video("aaaaaaaaaa1", "Test Artist – Night Bus", 40)], recs)
-        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "record")})
-
-    def test_a_short_record_never_makes_a_full_length_video_short(self):
-        # An owner's "is the song" on a short song's full video was written `short` by the older scan:
-        # a measured length outweighs that record, so it cannot hide the full video. With no length, the
-        # record's `short` stands.
+    def test_a_short_publication_never_makes_a_full_length_video_short(self):
+        # An owner's "is the song" on a short song's full video could be recorded `short` by mistake: a
+        # measured length outweighs it, so it cannot hide the full video. With no length, its `short` stands.
         out = night_bus([video("aaaaaaaaaa1", "Night Bus", 150), video("aaaaaaaaaa2", "Night Bus", None)],
-                        [publish("aaaaaaaaaa1", "short"), publish("aaaaaaaaaa2", "short")])
-        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "length"), "aaaaaaaaaa2": ("short", "record")})
+                        [pub("aaaaaaaaaa1", role="short-9x16"), pub("aaaaaaaaaa2", role="short-9x16")])
+        self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "length"),
+                                           "aaaaaaaaaa2": ("short", "publication")})
 
     def test_an_unrecorded_video_is_measured_against_the_songs_length(self):
         out = night_bus([video("aaaaaaaaaa1", "Test Artist – Night Bus (Official Music Video) Melodic Trap", 150),
@@ -408,10 +447,9 @@ class Format(unittest.TestCase):
         out = night_bus([video("aaaaaaaaaa1", "Night Bus", None)])
         self.assertEqual(self.by_id(out), {"aaaaaaaaaa1": ("long", "length")})
 
-    def test_another_releases_record_gives_this_one_no_format(self):
-        recs = [publish("aaaaaaaaaa1", "long", OTHER), publish("aaaaaaaaaa1", "short")]
-        out = night_bus([video("aaaaaaaaaa1", "Night Bus", 61)], recs)
-        self.assertEqual(self.by_id(out)["aaaaaaaaaa1"], ("short", "record"))
+    def test_another_sets_publication_gives_this_release_no_format(self):
+        out = night_bus([video("aaaaaaaaaa1", "Night Bus", 61)], [pub("aaaaaaaaaa1", f"refresh:{MIX}:1")])
+        self.assertEqual(out["candidates"], [])
 
 
 class SubgenreSuffix(unittest.TestCase):
@@ -458,14 +496,14 @@ class SubgenreSuffix(unittest.TestCase):
     def test_a_subgenre_sharing_a_word_with_the_song_is_dropped_whole(self):
         out = records.match_uploads(title="Trap Love", videos=[video("aaaaaaaaaa1",
                                     "Test Artist – Trap Love (Official Video) Melodic Trap", 150)],
-                                    audio_seconds=149.2, release=SPEC, records_list=[], performer="Test Artist",
+                                    audio_seconds=149.2, release=SPEC, records_list=[], publications=[], performer="Test Artist",
                                     now=NOW, ignore=["Melodic Trap"])
         self.assertEqual([(c["class"], c.get("extra_words")) for c in out["candidates"]], [("full", None)])
 
     def test_a_noise_word_after_a_bracket_is_left_to_the_title(self):
         # Only the given subgenre is dropped there: "Love (Official Video) Story" stays "Love Story".
         out = records.match_uploads(title="Love", videos=[video("aaaaaaaaaa1", "Love (Official Video) Story", 195)],
-                                    audio_seconds=190, release=SPEC, records_list=[], now=NOW, ignore=["Trap"])
+                                    audio_seconds=190, release=SPEC, records_list=[], publications=[], now=NOW, ignore=["Trap"])
         self.assertEqual([(c["class"], c.get("extra_words")) for c in out["candidates"]], [("ask", ["story"])])
 
 

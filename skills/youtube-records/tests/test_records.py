@@ -72,9 +72,8 @@ class Mix(unittest.TestCase):
         code, out = run(*base, "--songs", json.dumps(SONG_A), "--songs", json.dumps(SONG_B))
         self.assertEqual(code, 0, out)
 
-    def test_a_mix_needs_two_different_songs_and_a_published_one_its_video(self):
-        for change, word in (({"songs": [SONG_A]}, "two songs"), ({"songs": [SONG_A, SONG_A]}, "twice"),
-                             ({"status": "published"}, "video_id")):
+    def test_a_mix_needs_two_different_songs(self):
+        for change, word in (({"songs": [SONG_A]}, "two songs"), ({"songs": [SONG_A, SONG_A]}, "twice")):
             with self.assertRaises(records.Refusal) as ctx:
                 self.mix(**change)
             self.assertIn(word, str(ctx.exception))
@@ -83,17 +82,15 @@ class Mix(unittest.TestCase):
         with self.assertRaises(records.Refusal):
             self.mix(songs=[{**SONG_A, "bpm": 90}, SONG_B])
 
-    def test_the_assembled_file_is_named_by_its_upload_key(self):
-        _, data = self.mix(status="assembled", upload_key="upload:video:3c7ec80d4876")
-        self.assertEqual(data["upload_key"], "upload:video:3c7ec80d4876")
-        with self.assertRaises(records.Refusal):
-            self.mix(upload_key="upload:video:XYZ")
-
-    def test_an_upload_session_is_an_https_uri(self):
-        _, data = self.mix(status="assembled", upload_session="https://www.googleapis.com/upload/youtube/v3/videos?upload_id=x")
-        self.assertTrue(data["upload_session"].startswith("https://"))
-        with self.assertRaises(records.Refusal):
-            self.mix(upload_session="ftp://x")
+    def test_a_mix_holds_no_upload_of_its_own(self):
+        # The Mix proposes its video to the queue (the set mix:<Spec id>); whether it is out is the
+        # publications', never this record's (ADR-689). A mix record that still carries the run's own
+        # upload is the old contract's, and the Mix writes it again.
+        for change in ({"upload_key": "upload:video:3c7ec80d4876"},
+                       {"upload_session": "https://www.googleapis.com/upload/youtube/v3/videos?upload_id=x"},
+                       {"video_id": VIDEO}, {"status": "published"}):
+            with self.subTest(change=change), self.assertRaises(records.Refusal):
+                self.mix(**change)
 
     def test_a_stored_mix_validates_and_a_lookalike_key_is_foreign(self):
         key, data = self.mix()
@@ -172,8 +169,8 @@ class Refusals(unittest.TestCase):
         self.assertEqual(data["comment_id"], "UgxAAAAAAAAAAAA.9zBBBBBBBBBBB")
 
     def test_a_time_without_a_zone_is_refused(self):
-        self.assertIn("time zone", self.check("publish", video_id=VIDEO, published_at="2026-11-04T10:00:00",
-                                              format="long", title="T", source="release"))
+        self.assertIn("time zone", self.check("take", idea="fly-high", status="in-work",
+                                              taken_at="2026-11-04T10:00:00", source="release"))
 
 
 class StoredRecords(unittest.TestCase):
@@ -440,10 +437,13 @@ class ReleaseState(unittest.TestCase):
 
     R = {"spec": SPEC, "date": "2026-12-04", "status": "committed"}
 
-    def test_released_needs_its_date_and_a_publish_naming_it(self):
+    def test_released_needs_its_date_and_an_item_of_its_set_on_the_platform(self):
+        out = [{"set_kind": "release", "spec": SPEC, "out": "public"}]
         self.assertEqual(records.release_state(self.R, [], "2026-12-05"), "active")
-        self.assertEqual(records.release_state(self.R, [{"release": SPEC}], "2026-12-05"), "released")
-        self.assertEqual(records.release_state(self.R, [{"release": SPEC}], "2026-12-03"), "active")
+        self.assertEqual(records.release_state(self.R, out, "2026-12-05"), "released")
+        self.assertEqual(records.release_state(self.R, out, "2026-12-03"), "active")
+        # A `publish` record of the old contract releases nothing.
+        self.assertEqual(records.release_state(self.R, [{"release": SPEC}], "2026-12-05"), "active")
 
     def test_a_held_release_past_its_date_is_lapsed_never_dropped(self):
         held = {**self.R, "status": "held"}
