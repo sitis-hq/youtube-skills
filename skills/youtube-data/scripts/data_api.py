@@ -108,17 +108,72 @@ def video_row(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def fetch_videos(client: _yt.Client, ids: list[str], with_description: bool = False) -> dict[str, Any]:
+# A stream YouTube stores turned a quarter is shown the other way round; "other" says nothing of it.
+QUARTER_TURNS = {"none": False, "upsideDown": False, "clockwise": True, "counterClockwise": True}
+
+
+def _orientation(w: int | None, h: int | None) -> str | None:
+    if not w or not h:
+        return None
+    return "vertical" if h > w else "horizontal" if w > h else "square"
+
+
+def frame_row(item: dict[str, Any]) -> dict[str, Any]:
+    """The video's frame as viewers see it. From its first video stream (`fileDetails`, shown only to the
+    channel's owner, so asked only for the token's own videos), turned by its rotation; a video with no
+    stream stated (an old upload, another channel's) or a rotation YouTube calls "other" is read from the
+    player's embed size instead (`player`, asked with `maxWidth`), which keeps the frame's proportions.
+    `orientation` is vertical, horizontal or square, or None when neither says. A Short is vertical or
+    square; its length alone does not say so."""
+    streams = (item.get("fileDetails") or {}).get("videoStreams") or []
+    s = streams[0] if streams and isinstance(streams[0], dict) else {}
+    w, h = _int(s.get("widthPixels")), _int(s.get("heightPixels"))
+    rotation = s.get("rotation") or "none"
+    orientation, source = None, None
+    if w and h and rotation in QUARTER_TURNS:
+        orientation, source = _orientation(*((h, w) if QUARTER_TURNS[rotation] else (w, h))), "file"
+    else:
+        player = item.get("player") or {}
+        orientation = _orientation(_int(player.get("embedWidth")), _int(player.get("embedHeight")))
+        source = "player" if orientation else None
+    return {"width": w, "height": h, "rotation": s.get("rotation"), "orientation": orientation,
+            "orientation_from": source}
+
+
+def fetch_videos(client: _yt.Client, ids: list[str], with_description: bool = False,
+                 with_files: bool = False) -> dict[str, Any]:
     rows, seen = [], set()
+    part = "snippet,statistics,contentDetails,status" + (",player" if with_files else "")
+    items: dict[str, dict[str, Any]] = {}
     for batch in _yt.batches(ids, 50):
-        page = client.data_api("videos", {"part": "snippet,statistics,contentDetails,status",
-                                          "id": ",".join(batch), "maxResults": 50})
+        params = {"part": part, "id": ",".join(batch), "maxResults": 50}
+        if with_files:
+            params["maxWidth"] = 1000  # the player states its embed size only when asked for a bound
+        page = client.data_api("videos", params)
         for item in page.get("items", []):
-            row = video_row(item)
-            if with_description:
-                row["description"] = item.get("snippet", {}).get("description", "")
-            rows.append(row)
-            seen.add(item["id"])
+            items[item["id"]] = item
+    if with_files and items:
+        # fileDetails is the owner's only: asked for another channel's video, videos.list refuses the whole
+        # call (403 forbidden), so it is asked only for the token's own channel's videos, and another
+        # channel's keeps the player's reading.
+        mine = {c.get("id") for c in client.data_api("channels", {"part": "id", "mine": "true"}).get("items", [])}
+        own = [i for i, item in items.items() if item.get("snippet", {}).get("channelId") in mine]
+        for batch in _yt.batches(own, 50):
+            page = client.data_api("videos", {"part": "fileDetails", "id": ",".join(batch), "maxResults": 50})
+            for item in page.get("items", []):
+                if item.get("id") in items and "fileDetails" in item:
+                    items[item["id"]]["fileDetails"] = item["fileDetails"]
+    for i in ids:
+        item = items.get(i)
+        if item is None or i in seen:
+            continue
+        row = video_row(item)
+        if with_description:
+            row["description"] = item.get("snippet", {}).get("description", "")
+        if with_files:
+            row.update(frame_row(item))
+        rows.append(row)
+        seen.add(i)
     now = datetime.now(timezone.utc)
     return {"ok": True, "as_of": now.date().isoformat(), "fetched_at": now.isoformat(timespec="seconds"),
             "videos": rows,
@@ -148,7 +203,7 @@ def cmd_videos(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
     ids = collect_ids(a.id, a.ids_file)
     if not ids:
         raise Refusal("no video ids: pass --id or --ids-file")
-    return fetch_videos(client, ids, a.with_description)
+    return fetch_videos(client, ids, a.with_description, a.with_files)
 
 
 def cmd_channels(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
@@ -374,6 +429,8 @@ def parser() -> argparse.ArgumentParser:
     v.add_argument("--id", action="append", help="a video id or a comma list; repeatable")
     v.add_argument("--ids-file", help="ids: one per line, a JSON list, or JSON with video_id / watch:<id>")
     v.add_argument("--with-description", action="store_true", help="include each description")
+    v.add_argument("--with-files", action="store_true",
+                   help="each video's frame: width, height, rotation and orientation (fileDetails, the owner's only)")
 
     c = sub.add_parser("channels", help="channel facts and its uploads playlist, 1 unit")
     c.add_argument("--id", action="append", help="a channel id UC... or a comma list")

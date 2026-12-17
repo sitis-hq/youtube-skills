@@ -336,9 +336,17 @@ releases and their dates; Planning does not plan them.
   declares (the Mix, a refresh recipe), never a sibling release's (a recipe cannot declare itself), so
   a sibling's videos are told apart only by title, or asked. The scan reads a `handed_off` item as
   scheduled and a published one by the visibility it records, and only after its own channel read; an
-  imported or scanned item has no recorded visibility, so the channel read decides it. A video the
-  owner says is this release's and the queue does not hold is recorded with `record-publication
-  --origin scan` (`verified`, or `outcome_unknown` when nobody can tell), never proposed again.
+  imported or scanned item has no recorded visibility, so the channel read decides it. The scan
+  records nothing from a match and asks no "is this the song?": a match only counts as out. For an
+  old release (on the channel, live at the distributor, or committed with its date passed) whose set
+  holds nothing of a kind (the full video, the preview, the Short, the story Shorts), the step asks
+  the owner for the links, once per run a person started; each link is verified on the platform
+  (the project's channel, a length and a frame that fit the role) and recorded with
+  `record-publication --origin imported --outcome verified`, never proposed again. What he did not
+  link when he answered is never asked again: his press is read from the chat, and the question it
+  answers is the recipe's own `offer:` record, which says nothing of what went out. A release whose
+  full video the queue holds is new, and nothing of it is asked. A Facebook or Instagram link is
+  recorded only once Meta's adapter can verify it.
 - **The date.** A release's date is occupied while it is active. Release dates are Fridays (music's
   global release day, and the day Spotify's Release Radar refreshes); the time is the project's
   `YOUTUBE_PUBLISH_TIME` (one setting for the publish hour of every recipe of the set). The owner confirms date and time where the recipe asks for it; on confirm the

@@ -148,6 +148,60 @@ class Videos(Patched):
         self.assertIn("status", fake.calls[0][2]["part"])
         self.assertRegex(out["as_of"], r"^\d{4}-\d{2}-\d{2}$")
 
+    def test_with_files_states_each_videos_frame_and_its_orientation_after_rotation(self):
+        own = "UC" + "a" * 22
+        streams = {vid(1): {"widthPixels": 1080, "heightPixels": 1920, "rotation": "none"},
+                   vid(2): {"widthPixels": 1920, "heightPixels": 1080, "rotation": "clockwise"},
+                   vid(3): {"widthPixels": 1920, "heightPixels": 1080},
+                   vid(4): {"widthPixels": 1080, "heightPixels": 1080, "rotation": "none"},
+                   vid(5): {"widthPixels": 1080, "heightPixels": 1920, "rotation": "other"}}
+        foreign = {vid(8)}  # another channel's video: an art track a music.youtube.com link names
+
+        def answer(m, p, q, b):
+            if p.endswith("/channels"):
+                return {"items": [{"id": own}]}
+            asked = q["id"].split(",")
+            if "fileDetails" in q["part"]:
+                # The owner's only: asked for another channel's video, the whole call is refused.
+                if foreign & set(asked):
+                    return 403, json.dumps({"error": {"errors": [{"reason": "forbidden"}], "message": "m"}}).encode()
+                return {"items": [{"id": i, "fileDetails": {"videoStreams": [streams[i]]} if i in streams else {}}
+                                  for i in asked]}
+            items = []
+            for i in asked:
+                item = video_item(i)
+                if i in foreign:
+                    item["snippet"]["channelId"] = "UC" + "z" * 22
+                if "player" in q["part"] and q.get("maxWidth") and i in (vid(5), vid(7), vid(8)):
+                    item["player"] = {"embedWidth": "562", "embedHeight": "1000"}
+                items.append(item)
+            return {"items": items}
+        fake = self.use(Fake(answer))
+        out = data_api.main(["videos", "--id", ",".join(vid(i) for i in range(1, 9)), "--with-files"])
+        self.assertNotIn("fileDetails", fake.calls[0][2]["part"])
+        [details] = [c for c in fake.calls if "fileDetails" in c[2].get("part", "")]
+        self.assertNotIn(vid(8), details[2]["id"])
+        rows = {r["video_id"]: r for r in out["videos"]}
+        self.assertEqual((rows[vid(1)]["width"], rows[vid(1)]["height"], rows[vid(1)]["orientation"]),
+                         (1080, 1920, "vertical"))
+        self.assertEqual(rows[vid(1)]["orientation_from"], "file")
+        # A stream YouTube stores turned a quarter is shown the other way up.
+        self.assertEqual(rows[vid(2)]["orientation"], "vertical")
+        self.assertEqual(rows[vid(3)]["orientation"], "horizontal")
+        self.assertEqual(rows[vid(4)]["orientation"], "square")
+        # A rotation YouTube calls "other", a video with no stream, another channel's: the player's size.
+        self.assertEqual((rows[vid(5)]["orientation"], rows[vid(5)]["orientation_from"]), ("vertical", "player"))
+        self.assertEqual((rows[vid(6)]["width"], rows[vid(6)]["orientation"]), (None, None))
+        self.assertEqual((rows[vid(7)]["orientation"], rows[vid(7)]["orientation_from"]), ("vertical", "player"))
+        self.assertEqual((rows[vid(8)]["orientation"], rows[vid(8)]["channel_id"]), ("vertical", "UC" + "z" * 22))
+        self.assertEqual(out["quota"]["data_api_units"], 3)
+
+    def test_without_with_files_no_frame_is_asked_or_stated(self):
+        fake = self.use(Fake(lambda m, p, q, b: {"items": [video_item(vid(1))]}))
+        out = data_api.main(["videos", "--id", vid(1)])
+        self.assertNotIn("fileDetails", fake.calls[0][2]["part"])
+        self.assertNotIn("orientation", out["videos"][0])
+
     def test_ids_file_reads_records_and_drops_repeats(self):
         doc = {"data": [{"key": f"watch:{vid(1)}", "data": {"video_id": vid(1)}},
                         {"key": f"watch:{vid(2)}"}]}
