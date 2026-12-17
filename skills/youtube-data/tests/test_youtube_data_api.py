@@ -52,10 +52,14 @@ class Fake:
         return 200, out if isinstance(out, bytes) else json.dumps(out).encode()
 
     def token(self, argv):
+        """The verb as the worker ships it since ADR-732 (sitis, 2026-12-16): the token alone on
+        stdout for `--field accessToken`; without it, JSON that carries no token at all."""
         self.token_calls += 1
+        if argv[-2:] == ["--field", "accessToken"]:
+            return 0, f"{TOKEN}-{self.token_calls}\n", ""
         return 0, json.dumps({"success": True, "command": "oauth-token",
-                              "data": {"accessToken": f"{TOKEN}-{self.token_calls}",
-                                       "expiresAt": "2026-11-04T12:00:00Z"}}) + "\n", ""
+                              "data": {"expiresAt": "2026-11-04T12:00:00Z",
+                                       "token": "(not printed: use --field accessToken)"}}) + "\n", ""
 
 
 class Patched(unittest.TestCase):
@@ -90,6 +94,16 @@ class Token(Patched):
         self.assertEqual(code, 0)
         self.assertNotIn(TOKEN, out)
         self.assertEqual(fake.calls[0][3], f"Bearer {TOKEN}-1")
+
+    def test_token_is_asked_for_by_field_with_the_least_ttl(self):
+        fake = self.use(Fake(lambda m, p, q, b: {"items": []}))
+        seen = []
+        token = fake.token
+        fake.token = lambda argv: (seen.append(argv), token(argv))[1]
+        _yt.run_command = fake.token
+        self.assertEqual(_yt.access_token(600), f"{TOKEN}-1")
+        self.assertEqual(seen[0][1:], ["oauth-token", "--connection", "YOUTUBE", "--min-ttl", "600",
+                                       "--field", "accessToken"])
 
     def test_refused_token_names_the_cause(self):
         def refuse(argv):

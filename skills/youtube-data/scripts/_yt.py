@@ -56,17 +56,19 @@ def run_command(argv: list[str]) -> tuple[int, str, str]:
 
 
 def access_token(min_ttl: int = 300) -> str:
+    # `--field accessToken` prints the token alone; the verb's JSON carries none since ADR-732 (sitis,
+    # 2026-12-16), so that what a run prints never holds a live key. Its errors stay JSON on stdout.
     argv = [os.environ.get("AI_INTEGRATION_BIN", "ai-integration"), "oauth-token",
-            "--connection", "YOUTUBE", "--min-ttl", str(min_ttl)]
+            "--connection", "YOUTUBE", "--min-ttl", str(min_ttl), "--field", "accessToken"]
     code, out, err = run_command(argv)
+    token = out.strip()
+    if code == 0 and token and not token.startswith("{"):
+        return token
     try:
-        doc = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
+        doc = json.loads(token.splitlines()[-1]) if token else {}
     except json.JSONDecodeError:
         doc = {}
-    data = doc.get("data") or {}
-    if code == 0 and doc.get("success") and data.get("accessToken"):
-        return data["accessToken"]
-    error = doc.get("error") or {}
+    error = doc.get("error") or {} if isinstance(doc, dict) else {}
     message = error.get("message") or err.strip()[:300] or f"exit {code}"
     raise Refusal(f"no YouTube token: {message}. 'not given' means the recipe or step does not "
                   "declare YOUTUBE_REFRESH_TOKEN; 'not connected' or 'reconnect' means the owner "
