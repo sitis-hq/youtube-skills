@@ -98,7 +98,8 @@ So:
 - Each kind of record has one writer recipe. The full table is in
   `skills/youtube-records/SKILL.md`.
 - What went out on a platform is not memory: it is the publishing queue's (rule 19, ADR-689). No
-  recipe writes a `publish` record; `records.py` refuses it. The old ones stay as they are, and no
+  recipe writes a YouTube `publish:<videoId>` record; `records.py` refuses it (Create Music Release's
+  distributor rows `publish:distrokid:<song>` are another prefix and stay). The old ones stay as they are, and no
   reader decides anything from them.
 
 ### 5. Reading another recipe
@@ -141,9 +142,9 @@ A session or a link is never written into a record or an artifact.
 
 ### 7. Irreversible actions
 
-Some actions on the channel cannot be undone. They are of two kinds, and neither is ever made by a
-browser an agent drives when it publishes, schedules or edits on YouTube, Facebook or Instagram
-(ADR-683: the platforms' terms forbid it; a run may still read Studio).
+Some actions on the channel cannot be undone. They are of two kinds. Neither is a publication,
+schedule or edit on YouTube, Facebook or Instagram made by a browser an agent drives: the platforms'
+terms forbid it (ADR-683). A run may still read Studio through its browser session.
 
 - **Publishing a video is never a run's act**: its upload, its time, a move, its visibility, a
   withdrawal. The run proposes; the owner approves in Publishing; the worker acts and settles the
