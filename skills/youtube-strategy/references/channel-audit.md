@@ -24,7 +24,7 @@ recommended" in `thresholds.md`).
 | Impressions and CTR per video and traffic source, the last 60 days at most | `reporting.py sources --ctr-scale <settled>`; the subscriptions feed is a "browse features" detail |
 | New, casual and regular viewers, "Popular with different audiences" | Studio only (youtube-studio); not in the APIs |
 | What the channel was meant to be | `profile:channel`, Onboarding's `niche-decision.md`, `format-plan.md` |
-| What was planned and published since the last audit | `plan` and `publish` records |
+| What was planned and published since the last audit | `plan` records and the creation recipes' publications (`list-publications`, `records.py publications`) |
 | The previous audit's decision and its test | the previous `audit-YYYY-QN.md` |
 | The niche's market now | youtube-demand `niches.py` on the channel's niche terms (openness, demand, freshness) |
 

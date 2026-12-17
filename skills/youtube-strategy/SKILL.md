@@ -15,9 +15,9 @@ and check the output against its quality bar before finishing.
 | --- | --- | --- | --- |
 | Onboarding: niche, positioning, pillars, cadence, identity | `references/strategy.md`, `references/channel-types.md` | `seed` (after youtube-demand) | `profile` (with `channel_type`, `identity_token`), `seed` via youtube-demand; artifact `strategy.md` |
 | Recon: idea backlog | `references/ideation.md` | `profile`, `seed`, `watch`, `velocity`, earlier `idea` | `idea` (+ new `seed` via youtube-demand); artifact `ideas.md` |
-| Planning: monthly calendar | `references/calendar.md` | `profile`, `idea` (Recon's memory), `plan`, `publish` | `plan`; artifact `calendar-YYYY-MM.md` |
-| Channel Audit (quarterly) and Onboarding's history of an existing channel | `references/channel-audit.md`, `references/thresholds.md` | `profile`, `plan`, `publish` | none; artifacts `audit-YYYY-QN.md`, `audit-decision.json` |
-| Analytics: weekly report | `references/analytics-report.md` | `studio`, `velocity`, `publish`, `plan`, `idea`, `profile` | none; artifact `report-YYYY-MM-DD.md` |
+| Planning: monthly calendar | `references/calendar.md` | `profile`, `idea` (Recon's memory), `plan`; publications (`list-publications`) | `plan`; artifact `calendar-YYYY-MM.md` |
+| Channel Audit (quarterly) and Onboarding's history of an existing channel | `references/channel-audit.md`, `references/thresholds.md` | `profile`, `plan`; publications (`list-publications`) | none; artifacts `audit-YYYY-QN.md`, `audit-decision.json` |
+| Analytics: weekly report | `references/analytics-report.md` | `studio`, `velocity`, `plan`, `idea`, `profile`; publications (`list-publications`) | none; artifact `report-YYYY-MM-DD.md` |
 | Any number you are about to quote | `references/thresholds.md` | — | — |
 
 Records go through youtube-records (`records.py write/key/validate`), each read from its writer's

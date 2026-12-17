@@ -4,7 +4,7 @@ Rewritten from claude-youtube `sub-skills/analyze.md` and `references/analytics-
 84c3fa68, MIT, Copyright (c) 2025 Daniel Agrici), with the "ends in one fix" rule of
 youtube-agent-skill `yt-audit` (commit a2feb210, MIT, Copyright (c) 2026 Jake Schincariol).
 Changed: the input is the recipe's own data (Analytics API through youtube-data, `studio` and
-`velocity` records, `publish` records), not screenshots; benchmarks are the channel's own medians
+`velocity` records, the publications), not screenshots; benchmarks are the channel's own medians
 first; the action list is one main fix and at most two follow-ups instead of up to five.
 
 ## Inputs
@@ -14,7 +14,9 @@ first; the action list is one main fix and at most two follow-ups instead of up 
   allows).
 - `studio` records (impressions, `ctr` as a fraction; `available false` = no data that day) and
   `velocity` records from Daily data.
-- `publish` records (which idea and plan slot each video came from), `plan` records, `idea` records.
+- The publications of the declared creation recipes (`ai-integration list-publications`, read with
+  youtube-records `records.py publications`: which video, its idea and plan slot in `source`, and
+  whether it is out), `plan` records, `idea` records.
 - Retention curves and their measurements from youtube-metrics.
 - The previous report, to say what changed since.
 
@@ -39,7 +41,7 @@ first; the action list is one main fix and at most two follow-ups instead of up 
    with search CTR.
 4. **Outliers both ways** (youtube-metrics, ≥ 3× / ≤ ⅓ of the median for format and age): what the
    winners share and the losers share — topic, format, length, package, publish time.
-5. **Ideas judged**: for each video with a `publish.idea`, how it did against its idea's score and
+5. **Ideas judged**: for each video whose publication names a `source.idea`, how it did against its idea's score and
    the median; this is how Recon learns which scores mean something.
 6. **Revenue** only when the data is there: RPM against the channel's own past, not niche tables.
 7. **The fix**: one main fix — named, the evidence for it, what to do this week, the metric that
@@ -86,8 +88,9 @@ Not yet: … (why)
 
 ## Quality bar
 
-- "What was done" lists only what the recipes' own records show: committed intents and `publish`
-  records; an action that is not certain is said to be so, never counted as done.
+- "What was done" lists only what is recorded: committed intents and the publications that are out;
+  an action that is not certain (an open claim, a publication `in_flight` or `unknown`) is said to be
+  so, never counted as done.
 - Every diagnosis cites the number it rests on; nothing generic.
 - Exactly one main fix; no padding to fill a list.
 - Traffic shares add up to about 100 %.
@@ -96,6 +99,6 @@ Not yet: … (why)
 
 ## Records
 
-Reads `studio`, `velocity` (Daily data), `publish` (creation recipes), `plan` (Planning), `idea`
+Reads `studio`, `velocity` (Daily data), the creation recipes' publications (`list-publications`), `plan` (Planning), `idea`
 (Recon), `profile` (Onboarding), and the `claim:` records of every recipe that acts on the channel
 (through youtube-studio `intent.py digest`). Writes none: the report is the step's artifact.

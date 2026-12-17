@@ -30,8 +30,8 @@ owner decides. A `compilation` or `version` names in its `note` which existing w
 **When a music-artist mix is possible.** One rule, for the recipe that proposes a `compilation` idea
 (Recon) and the one that makes it (Create Music Release Mix):
 
-- A song's genre is the subgenre at the end of its long video's `publish` title (Create Music
-  Release writes it there: "… (Official Music Video) Trap Soul"). Without one there, the release's
+- A song's genre is the subgenre at the end of its release's `full-16x9` publication's
+  `metadata.title` (Create Music Release writes it there: "… (Official Music Video) Trap Soul"). Without one there, the release's
   own texts may name it; a song whose genre cannot be read is unknown, never counted.
 - A song **fits** a theme when the theme's genre family is among the song's genres: for an r&b
   theme, r&b, soul, neo-soul, alt r&b, and a hybrid that contains one of them ("Trap Soul",

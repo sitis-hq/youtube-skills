@@ -89,8 +89,8 @@ Why now: … · Source: …
   `note`, so the next run does not propose it again.
 - New keywords: measured with youtube-demand and written as `seed` before the idea that uses them.
 - An idea's status follows the other recipes' records: a `plan` naming it, or a `take` with status
-  `in-work`, makes it `planned`; a `publish` naming it (or a `take` with status `published`) makes it
-  `published`; when every plan and take naming it is `dropped` and nothing published it, it goes
+  `in-work`, makes it `planned`; a publication out whose `source.idea` names it (or a `take` with
+  status `published`) makes it `published`; when every plan and take naming it is `dropped` and nothing published it, it goes
   back to `shortlisted`.
 - A `cover` idea uses someone else's work: it stays an idea until the owner decides on the rights; no
   creation recipe takes it on its own.

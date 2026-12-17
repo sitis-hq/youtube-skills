@@ -39,4 +39,5 @@ the claim and report — a later check settles it.
 ## Record
 
 No record kind holds posts: the committed claim is the memory of the post (a rerun meets it), and the
-step's `publish-report.md` lists the URL and the intent key. The `publish` kind is for videos only.
+step's `publish-report.md` lists the URL and the intent key. Videos are not records either: they are
+the publishing queue's (`CONTRACT.md`, rule 19).

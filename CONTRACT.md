@@ -22,8 +22,9 @@ the contract: change this file first, then every recipe it touches.
 | "YouTube Channel Audit" | quarterly, the 25th of the quarter's last month; first run by hand | Onboarding, Daily Data, Planning, creation recipes |
 | "Create Music Release Mix" | by hand, when the owner starts a mix (Planning's slot or an idea) | Onboarding, Planning, Recon, Create Music Release |
 
-The creation recipes ("Create Music Release", "Create Music Release Mix") publish videos and write
-`publish` records. Recipes find each other by these exact names: `find-spec-template` ignores case
+The creation recipes ("Create Music Release", "Create Music Release Mix") make videos and propose them
+to the publishing queue; the worker publishes what the owner approves in Publishing (rule 19). What
+went out is the publications', read with `list-publications`, never a record. Recipes find each other by these exact names: `find-spec-template` ignores case
 and matches a part of the name ("Create Music Release" also finds "Create Music Release Mix"), so
 take only the result whose name equals the one wanted. Every schedule is cron in UTC; a recipe's
 local hour is in `profile:channel`'s timezone (rule 16).
@@ -54,7 +55,7 @@ The tools of this set on the shelf:
 | `youtube-demand` | skill | DataForSEO requests and their normalisation |
 | `youtube-strategy` | skill | strategy, ideation, calendar, analytics report, thresholds |
 | `youtube-channel-setup` | skill | brand profile, banner and avatar previews, channel copy, settings, applying them |
-| `youtube-metadata` | skill | titles, descriptions, tags, hashtags, chapters, A/B tests |
+| `youtube-metadata` | skill | titles, descriptions, tags, hashtags, chapters, A/B tests; never an upload |
 | `youtube-community` | skill | comment triage and replies |
 | `youtube-studio` | skill | Studio playbooks and `intent.py` for irreversible actions |
 | `dataforseo-mcp-server` | MCP | DataForSEO API (`api_request`) |
@@ -96,6 +97,9 @@ So:
 - When a step reads a record that another recipe wrote, it checks it with `records.py validate`.
 - Each kind of record has one writer recipe. The full table is in
   `skills/youtube-records/SKILL.md`.
+- What went out on a platform is not memory: it is the publishing queue's (rule 19, ADR-689). No
+  recipe writes a `publish` record; `records.py` refuses it. The old ones stay as they are, and no
+  reader decides anything from them.
 
 ### 5. Reading another recipe
 
@@ -126,7 +130,7 @@ A step declares exactly the keys it uses, with `declare-cred-key` on that step.
 | `POYO_API_KEY` | secret | the owner | `poyo` image generation |
 | `LINK_<NAME>` (e.g. `LINK_SPOTIFY`, `LINK_APPLE_MUSIC`, `LINK_INSTAGRAM`, `LINK_WEBSITE`) | config | Onboarding step 13, with `update-project-credentials` | links a recipe must put into descriptions or the About page |
 | `BUSINESS_EMAIL` | config | Onboarding step 13, with `update-project-credentials` | the channel's business contact, for the About page and descriptions |
-| `MUSIC_AI_GENERATED` | config | the first uploading step that finds it missing asks the owner once and sets it with `update-project-credentials --kind config` | `true`/`false`: this project's music is made with AI; every upload sets `status.containsSyntheticMedia` from it (YouTube Help 14328491) |
+| `MUSIC_AI_GENERATED` | config | the first proposing step that finds it missing asks the owner once and sets it with `update-project-credentials --kind config` | `true`/`false`: this project's music is made with AI; every proposal sets its item's `metadata.containsSyntheticMedia` from it (YouTube Help 14328491) |
 
 If none of a step's declared keys is usable, the run pauses and the owner is told; when only some are
 missing, the run goes on and the owner is told which. A step needing a missing key stops and asks for
@@ -137,14 +141,25 @@ A session or a link is never written into a record or an artifact.
 
 ### 7. Irreversible actions
 
-Some actions on the channel cannot be undone: an upload, an update, a reply, a pin, a post, a change
-of settings. Every such action goes through `youtube-studio: scripts/intent.py`, either directly or
-through a script that calls it (`apply_channel.py`, `apply_video.py`, `comments.py`).
+Some actions on the channel cannot be undone. They are of two kinds, and neither is ever made by a
+browser an agent drives when it publishes, schedules or edits on YouTube, Facebook or Instagram
+(ADR-683: the platforms' terms forbid it; a run may still read Studio).
 
-- The script claims the action before doing it and commits it after.
-- If an earlier run already committed the action, the step skips it and says so.
-- If the outcome of the action is unknown, the step does not retry. It reports what happened to the
-  owner.
+- **Publishing a video is never a run's act**: its upload, its time, a move, its visibility, a
+  withdrawal. The run proposes; the owner approves in Publishing; the worker acts and settles the
+  outcome from the platform (rule 19). There is no intent for any of it, no upload script and no
+  claim: `intent.py` has no key for an upload or a re-time.
+- **Every other act a step makes through the API** (a reply, a pin, a settings or branding change,
+  a playlist, the metadata or thumbnail of a channel video no publication holds) goes through
+  `youtube-studio: scripts/intent.py`, either directly or through a script that calls it
+  (`apply_channel.py`, `apply_video.py`, `comments.py`):
+  - the script claims the action before doing it and commits it after;
+  - if an earlier run already committed the action, the step skips it and says so;
+  - if the outcome of the action is unknown, the step does not retry. It reports what happened to
+    the owner.
+- A video a publication holds changes only through publishing: a change made around it would be
+  read back as a defect (ADR-684, point 13), and today a run's only proposal on such a video is a
+  visibility change the owner asked for (rule 19).
 
 ### 8. Studio steps check the session first
 
@@ -158,6 +173,11 @@ Prepare banner, avatar and channel copy, then send them to the owner with `send-
 message carries the images or the text, with buttons. Then wait for the answer with `await-reply`.
 Apply them only after the owner approves. The asking happens only in a run a person started
 (rule 18).
+
+A video's texts, files and time are not approved in the chat: the owner approves each proposed
+publication on the Publishing page, where he sees the real video and covers (ADR-685). The run that
+proposed it neither asks for that approval nor waits for it, and never takes silence, a reply or its
+own judgement as approval.
 
 ### 10. Validators
 
@@ -220,16 +240,20 @@ rewritten with that niche: the old niche keeps every term the new one does not s
   `shortlisted` or `new` and no `take`, best score first, at most ten, one line each (title, hook,
   keyword, score). The owner picks one or names their own.
 - Taking an idea writes `take:<idea>` (status `in-work`) through `records.py write take` before any
-  other work; the video moves it to `published` (with `video_id`), abandoned work to `dropped`.
-- Recon moves the idea by the take (`in-work` → `planned`, `published` → `published`, all takes and
-  plans `dropped` → back to `shortlisted`); Planning plans nothing for an idea with a take
+  other work; abandoned work moves it to `dropped`. It moves to `published` (with `video_id`) only
+  once `list-publications` shows a publication of the work out, never because the recipe proposed
+  one.
+- Recon moves the idea by the take and the publications (`in-work` → `planned`; a publication out
+  whose `source.idea` names the idea, or the take `published` → `published`; all takes and plans
+  `dropped` and nothing out → back to `shortlisted`); Planning plans nothing for an idea with a take
   `in-work`; the creation recipes never offer it again.
 - The idea gives defaults, never answers: its title proposes the theme, its `hook` (how the video's
   first seconds open — not a line of the content) the opening of the video, its keyword the main
   keyword of the metadata, its thumbnail concept the thumbnail. An idea carries no story or script:
   every question the recipe asks the owner (the story, the approvals) stays, and the owner's answer
-  wins. The `publish` record names the `idea` (and the `plan` or the `release`, when it came from
-  one).
+  wins. Each proposed publication names what it came from in its `source`: `idea` (the idea's slug,
+  without `idea:`) and `plan` (the full key `plan:<date>:<slot>`), null where there is none, and
+  `format` (`long` or `short`); the release is its set key.
 
 ### 15. Changing a recipe
 
@@ -240,11 +264,19 @@ rewritten with that niche: the old niche keeps every term the new one does not s
   version of a contract record.
 - No fallbacks for data written before a field or rule existed: when the contract changes, the
   recipe that wrote the old data re-runs and writes it in the new shape.
-- A writer whose past work predates a record re-runs once to write it. "Create Music Release"
-  released songs before it wrote `publish`; its catalog step "Register published release videos",
-  added to one finished instance and run once, writes a `publish` (`release` = the instance's Spec id)
-  for each of those videos that is public. Such a `publish` names a release with no `release` record:
-  it is a video that is out, with nothing to plan or move — not a broken link.
+- A writer whose past work predates a record re-runs once to write it.
+- **What went out before the publishing queue** is mapped once by the census (ADR-814), a one-time
+  step the owner runs in each project. It reads the platform (every post on each destination), never
+  takes a record as proof of what is out, and hands each post in through a verb: `record-publication
+  --origin imported --outcome verified` (and `map-posts`, once the platform offers it), with its set,
+  role (a second post of one role is `<role>-2`), `idea`, `plan` and `format`. It may build those
+  proposals from its own run's old records; the platform receives only the verbs' payloads. It gates
+  nothing: the cut-over waits for no census. The catalog step "Register published release videos"
+  is retired with the `publish` kind. A set recorded for a song with no `release` record is a video
+  that is out, with nothing to plan or move — not a broken link.
+- **The order of a change of this contract that a recipe acts on**: this file and the skills first,
+  then each recipe's revision; the shelf pin of the skills is raised only with the revisions that
+  stop using what the new pin removes, never before.
 - A check of the whole set is a check against this file: each rule, for each recipe.
 
 ### 16. The audience's clock
@@ -274,7 +306,8 @@ releases and their dates; Planning does not plan them.
   Planning's.
 - **One record per release.** `release:<Spec id>` (`records.py schema release`): date, time (local
   HH:MM in `profile:channel`'s `timezone`), title (the song, not the YouTube title), `pitch_ok`,
-  `pitch`, idea, status `held | committed | dropped`, `submitted_at`, `video_id`, `moves`, and what the
+  `pitch`, idea, status `held | committed | dropped`, `submitted_at`, `video_id` (the main video once
+  out, copied from its publication, never from a proposal), `moves`, and what the
   distributor's release page showed (`distributor_state`, `albumuuid`; a listing whose state the page
   did not show is `unknown`, still listed, never released). The date is a field, so
   it can move; the key is the instance.
@@ -289,25 +322,51 @@ releases and their dates; Planning does not plan them.
   read for the release, no date is proposed. This is the one rule for every release, including one
   synced onto a new revision half-way.
 - **Absence of a record is not absence.** No recipe concludes that a release is not published, not
-  scheduled or not submitted because no record says so: records began after the first releases, and
-  a run can fail after its external act. Only a read of the platform made by the recipe settles it;
-  until then the status is "not verified". A channel's uploads are matched to a release with
-  `records.py match-uploads` (the song's whole title: a title with other words is asked; only ids a record gives to another release or a mix
-  excluded, while an id a record names without any release stays a candidate and is asked, and an id a record gives this release is its candidate whatever its title says; full or
-  Short by the song's own length, and anything much longer than the song asked).
+  scheduled or not submitted because no record or no publication says so: records began after the
+  first releases, a video can be posted by hand, and an act's outcome can be unknown. Only the
+  queue's own items and a read of the platform made by the recipe settle it; until then the status
+  is "not verified".
+- **The release scan** matches the channel's uploads to a release with `records.py match-uploads`,
+  given the run's `list-publications` answer (`--publications-file`, required) and the memory's
+  records: the song's whole title, a title with other words asked; an id another set holds (another
+  release, the Mix, a refresh of this song) excluded whatever that item's state; an id this release's
+  own set holds is its own whatever its title says; full or Short by the song's own length, and
+  anything much longer than the song asked. A run reaches its own set and the sets of the recipes it
+  declares (the Mix, a refresh recipe), never a sibling release's (a recipe cannot declare itself), so
+  a sibling's videos are told apart only by title, or asked. The scan reads a `handed_off` item as
+  scheduled and a published one by the visibility it records, and only after its own channel read; an
+  imported or scanned item has no recorded visibility, so the channel read decides it. A video the
+  owner says is this release's and the queue does not hold is recorded with `record-publication
+  --origin scan` (`verified`, or `outcome_unknown` when nobody can tell), never proposed again.
 - **The date.** A release's date is occupied while it is active. Release dates are Fridays (music's
   global release day, and the day Spotify's Release Radar refreshes); the time is the project's
   `YOUTUBE_PUBLISH_TIME` (one setting for the publish hour of every recipe of the set). The owner confirms date and time where the recipe asks for it; on confirm the
   recipe re-reads the channel's active releases and asks again if the date was taken meanwhile. A
   held date is re-checked by every step that uses it; one that can no longer be reached gets a new
   proposal first.
-- **Committed.** The first external act — a scheduled upload, a distributor submit — sets
-  `committed` before it happens. A held release may move freely; a committed one moves only by the
-  owner on the platforms themselves, and the recipe then records the move (`moves`) without
-  re-timing anything.
+- **The release moment.** `release_anchor:<Spec id>` holds the release's date and time as one
+  instant with its offset (`records.py anchor --date --time --timezone <profile's>`), and nothing
+  else: it is the one memory row the worker reads before it acts on the release set, and it holds the
+  set's items when the set's copy differs (ADR-692). Every write of the release's date or time —
+  ensuring the release, a new proposal of a held date, a move — writes the anchor in the same step,
+  with `records.py write release_anchor` (never `update`). Every proposal and move of the set
+  `release:<Spec id>` passes the row's instant as `--anchor-at`. The Mix and a refresh have none.
+- **Committed.** The first proposal of the release's set (`enqueue-publications`: once the owner
+  approves it, the worker acts with no run in between) or the distributor submit, whichever comes
+  first, sets `committed` before it happens. A held release may move freely.
+- **A move of a committed release.** The owner moves the release on the distributor by hand when the
+  distributor has it; when it does not yet, the move is recorded with no distributor step. Then the
+  recipe records it: `records.py update` of the release (the new date and time, the old date in
+  `moves`), the anchor written again, and `ai-integration move-publication-set` with the new anchor
+  and every item of the set not yet out, whichever step proposed it (`moved` with its new instant,
+  `unchanged`, or `dropped`; the story Shorts recomputed by the rule that made them). A later time
+  applies at once, even to what the owner approved; an earlier one waits for his approval in
+  Publishing, and the recipe says so rather than calling it moved (ADR-694). A video already public is
+  never re-timed, and no run re-times a video on YouTube itself.
 - **State.** `records.py state` gives `active`, `lapsed` (held, and its date has passed — an
   observation: the owner may come back to it at any time), `released` (committed, its date passed,
-  and a `publish` naming the release or `distributor_state` `live`) or `dropped` (only the owner's stop). Nothing about a release
+  and an item of its own set the platform holds — `records.py state --publications` — or
+  `distributor_state` `live`) or `dropped` (only the owner's stop). Nothing about a release
   is inferred from elapsed time. A lapsed or dropped release occupies no date; a dropped release's
   take counts as dropped, a lapsed one's stays taken.
 - **Pitching.** Our rules, one computation (`records.py pitch-plan`), used both for what the
@@ -350,3 +409,60 @@ owner keeps one shape:
   time has passed. A message in an owner step's chat after the step has passed is not a decision.
 - A recipe shows the owner conditions, never a forecast of a platform's timing, a scheduled fire's
   timing or the owner's pace.
+
+### 19. Publishing goes through the queue
+
+A video goes out only through the publishing queue (ADR-683, ADR-689). A run proposes; the owner
+approves on the Publishing page; the worker acts and settles the outcome. No step of the set uploads,
+schedules, re-times, unlists or deletes a video itself, and none writes a record of what went out.
+
+- **Sets and roles.** A run proposes only into its own instance's set, its key built from the
+  `Spec id` of `current-task.md`, never typed: `release:<Spec id>` (Create Music Release:
+  `full-16x9`, `short-9x16`, `preview-9x16`, `story-a`, `story-b`), `mix:<Spec id>` (the Mix:
+  `mix-long`), `refresh:<Spec id>:<n>` (a refresh recipe's own instance). `--label` names the set
+  on the page (the song, "Night Tide · refresh 2").
+- **Proposing.** `ai-integration list-destinations` (the item names a destination by its id), then
+  `list-publications --set-key <own set>`, then the items, then `ai-integration enqueue-publications
+  --set-key … --label … [--anchor-at <the anchor row's instant>] --items-file …`. Every field of an
+  item is given (null where it has none): `destinationId`, `role`, `source` (rule 14), `metadata`,
+  `links`, `timing`, `timeBinding`, `assets`, `follows`.
+  - `metadata.privacy` is `public` on YouTube: its scheduler makes nothing else public, and the
+    worker refuses any other at the act, after the owner approved it. `containsSyntheticMedia` comes
+    from `MUSIC_AI_GENERATED` (rule 6); `audio` is `original`.
+  - `source.format` is always `long` or `short`: a video item without it gets no cover.
+  - `assets` name files, never upload them: each is `{runId, s3Key, role, mime}`, an artifact of a
+    finished run of the same instance, so a step proposes the files earlier steps made. A video item
+    carries exactly one JPEG or PNG, its cover, which the worker sets as its thumbnail after the
+    video is processed (ADR-693, ADR-777). A file stored before its digest was recorded is refused
+    (`PUBLICATION_ASSET_NOT_HASHED`): the step that made it runs again first (ADR-718).
+  - Timing: a release's own videos (`full-16x9`, `short-9x16` at the release moment, `preview-9x16`
+    before it) are `anchored`; every other item is `free`. A time is `{kind: instant, at}` with its
+    offset, computed in `profile:channel`'s timezone (rule 16); a song already out goes
+    `{kind: on_approval}`.
+  - Texts go out as written: the worker writes no address into a text, so a description carries no
+    placeholder. Which item must be on the platform before another goes is a `link` (`needs`:
+    `handed_off` or `public`), not a text.
+- **Again.** Only an item `fromThisStep` is the step's to replace or withdraw. One still `proposed`
+  or `changes_requested` is replaced by proposing it again (the same content changes nothing), or
+  withdrawn with `cancel-publications`. One the owner rejected, or cancelled himself (`cancelReason`
+  `owner`), is proposed again only when he asks, naming that item in `follows` after a rejection; a
+  cancel that was not his (`dropped`, `source_deleted`, `retracted`) leaves the role free. One
+  approved, acting or out is left as it is.
+- **Changes requested.** The owner marks an item and writes what to change in the step's chat, then
+  presses Run; that run reads his message and `list-publications`, and proposes the items again. In a
+  passed step's chat without a Run, a run calls no publication verb (ADR-685, point 5).
+- **Saying what happened.** A run says it proposed, and that the items wait for the owner in
+  Publishing. It never says a post is published or scheduled because it proposed it, and a scheduled
+  run may propose: a proposal decides nothing.
+- **Reading.** What went out is read with `ai-integration list-publications` (no filter: the run's
+  own sets and the sets of the recipes it declares, rule 5) and youtube-records `records.py
+  publications`, which reads each item as `queued`, `in_flight`, `scheduled`, `public` / `unlisted`
+  / `private`, `on_platform`, `unknown` or `closed`. `in_flight` and `unknown` are never read as not
+  out. Planning, Analytics, Recon and Channel Audit declare the creation recipes and read their sets
+  this way; the release scan declares the Mix and a refresh recipe (rule 17).
+- **A video's visibility after it is out** changes only by `propose-publication-operation`, and only
+  when the owner asks for it; he approves it in Publishing. A refresh proposes no visibility change
+  for the release's old set: the owner unlists an old version from the Publishing page when he
+  decides to (ADR-816).
+- **The release's moves** are `move-publication-set` (rule 17); an item a re-plan removes is listed
+  as `dropped` in that move.

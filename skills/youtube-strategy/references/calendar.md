@@ -9,7 +9,7 @@ percentages are dropped (thresholds.md); the 3-title rule stays.
 
 - The strategy artifact (pillars, cadence, Hero moments) and `profile` from Onboarding.
 - `idea` records from Recon's memory with status `new` or `shortlisted`, and their scores.
-- This recipe's earlier `plan` records and the creation recipes' `publish` records — to close
+- This recipe's earlier `plan` records and the publications of the declared creation recipes (`ai-integration list-publications`, read with youtube-records `records.py publications`) — to close
   published slots and not plan an idea twice.
 - Seasonal dates: owner-provided events and release dates, holidays in the audience's country.
 - The publish hour: the project's setting (`YOUTUBE_PUBLISH_TIME`, one setting for every recipe of the set,
@@ -19,10 +19,12 @@ percentages are dropped (thresholds.md); the 3-title rule stays.
 
 ## Steps
 
-1. **Close the past**: for each earlier `plan` slot, find its `publish` record (by `plan` or `idea`
-   field); write the slot again with `status published` (Planning owns `plan`). A slot whose date
-   passed with no publish is reported as missed by date and left as it is; it is `dropped` only when
-   the owner says so.
+1. **Close the past**: for each earlier `plan` slot, find a publication out (`public`, `unlisted`
+   or `private`) whose `source.plan` is the slot's key, or whose `source.idea` is its idea; write the
+   slot again with `status published` (Planning owns `plan`). One still `queued`, `in_flight`,
+   `scheduled`, `on_platform` or `unknown` is not yet published and not missed either: say so. A slot
+   whose date passed with no publication is reported as missed by date and left as it is; it is
+   `dropped` only when the owner says so.
 2. **Leave out what others own.** The active releases of the declared creation recipes with their own
    cadence (`release:` records, CONTRACT.md rule 17) are fixed rows of the calendar: their dates are
    occupied, and the (production, format) pairs those recipes own — in `format-plan.md` — get no slot
