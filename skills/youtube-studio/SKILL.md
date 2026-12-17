@@ -42,9 +42,10 @@ Verbs and their keys (`intent.py key --help`): `reply|pin|heart|hide|report --co
 `branding --part banner|avatar --file` → keyed by the image's content; `watermark --file --timing
 offsetFromEnd:15000[:5000]` → keyed by the image and its timing;
 `settings --area channel|upload-defaults|home-tab --state-file` and `metadata --video-id --state-file`
-→ keyed by the desired state's canonical JSON. `upload --file <video>` → `upload:video:<digest of the file>`: one
-upload per file, so a retry after a lost answer never publishes the same video twice; `playlist --title` → `playlist:create:<slug>`: the title is the
+→ keyed by the desired state's canonical JSON. `playlist --title` → `playlist:create:<slug>`: the title is the
 playlist's identity, and youtube-channel-setup's `apply_channel.py playlist` builds the key itself. A key not built by `key` is refused.
+There is no key for a video's upload, its time or its visibility: those are the publishing queue's
+acts, never a run's (`CONTRACT.md`, rules 7 and 19).
 
 `claim/commit/fail` take the run's ids from the `Process id` and `Project id` lines of
 `current-task.md` (or `--spec-template-id`, `--project-id`). Claim answers: `act: true` → do it once;

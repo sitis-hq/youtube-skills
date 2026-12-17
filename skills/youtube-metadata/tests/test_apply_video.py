@@ -252,105 +252,13 @@ class Thumbnail(Base):
         self.assertEqual([c["name"] for c in api.calls].count("thumbnails/set"), 1)
 
 
-class StatusApi(FakeApi):
-    """The video's status too: a scheduled video is private with a publishAt; part=status replaces the
-    whole status, as part=snippet replaces the snippet."""
-
-    def __init__(self, privacy="private", publish_at="2027-01-23T00:00:00Z", **kw):
-        super().__init__(**kw)
-        self.status = {"uploadStatus": "processed", "privacyStatus": privacy, "license": "youtube",
-                       "embeddable": True, "publicStatsViewable": True, "selfDeclaredMadeForKids": False,
-                       "madeForKids": False, **({"publishAt": publish_at} if publish_at else {})}
-
-    def __call__(self, method, url, headers, body):
-        name = url.split("?")[0].rsplit("/v3/", 1)[1]
-        if name == "videos" and "part=status" in url:
-            self.calls.append({"method": method, "name": name, "url": url, "headers": headers, "body": body})
-            if name in self.errors:
-                status, reason = self.errors[name]
-                return status, json.dumps({"error": {"errors": [{"reason": reason}], "message": reason}}).encode()
-            if method == "GET":
-                return 200, json.dumps({"items": [{"id": VIDEO, "status": self.status}]}).encode()
-            sent = json.loads(body)
-            if self.apply_update:
-                self.status = {**sent["status"], "uploadStatus": "processed", "madeForKids": False}
-            return 200, json.dumps(sent).encode()
-        return super().__call__(method, url, headers, body)
-
-
-# A story Short scheduled by the rule is moved to the dates the owner chose: only its publishAt changes,
-# it stays private until then, and a public video is never made private (Create Music Release 227).
-class Schedule(Base):
-    NEW = "2027-02-02T00:00:00Z"
-
-    def test_a_scheduled_video_gets_the_new_publish_at_and_stays_private(self):
-        api = StatusApi()
-        code, out = self.run_cli(api, "schedule", "--video-id", VIDEO, "--publish-at", self.NEW,
-                                 "--now", "2026-12-09T12:00:00Z", *IDS)
-        self.assertEqual(code, 0, out)
-        put = next(c for c in api.calls if c["method"] == "PUT")
-        self.assertIn("part=status", put["url"])
-        sent = json.loads(put["body"])["status"]
-        self.assertEqual((sent["privacyStatus"], sent["publishAt"]), ("private", self.NEW))
-        # Every settable field goes back as it was: a field left out would be reset.
-        self.assertEqual((sent["license"], sent["embeddable"], sent["selfDeclaredMadeForKids"]),
-                         ("youtube", True, False))
-        self.assertNotIn("uploadStatus", sent)
-        self.assertEqual(api.status["publishAt"], self.NEW)
-        self.assertEqual(out["key"], f"schedule:video:{VIDEO}:20270202T000000Z")
-        self.assertEqual(self.intent_calls(), ["claim-intent", "commit-intent"])
-
-    def test_a_public_video_is_never_made_private(self):
-        api = StatusApi(privacy="public", publish_at=None)
-        code, out = self.run_cli(api, "schedule", "--video-id", VIDEO, "--publish-at", self.NEW,
-                                 "--now", "2026-12-09T12:00:00Z", *IDS)
-        self.assertEqual(code, 2, out)
-        self.assertNotIn("PUT", [c["method"] for c in api.calls])
-        self.assertEqual(self.intent_calls(), [])
-
-    def test_a_private_video_without_a_schedule_is_not_given_one(self):
-        # A private, unscheduled video is kept private on purpose: a publishAt would make it public later.
-        api = StatusApi(publish_at=None)
-        code, out = self.run_cli(api, "schedule", "--video-id", VIDEO, "--publish-at", self.NEW,
-                                 "--now", "2026-12-09T12:00:00Z", *IDS)
-        self.assertEqual(code, 2, out)
-        self.assertEqual(self.intent_calls(), [])
-
-    def test_a_time_in_the_past_is_refused_before_any_call(self):
-        api = StatusApi()
-        code, out = self.run_cli(api, "schedule", "--video-id", VIDEO, "--publish-at", "2026-12-01T00:00:00Z",
-                                 "--now", "2026-12-09T12:00:00Z", *IDS)
-        self.assertEqual(code, 2, out)
-        self.assertEqual(api.calls, [])
-
-    def test_the_same_time_already_set_means_no_claim(self):
-        api = StatusApi(publish_at="2027-02-02T00:00:00.000Z")
-        code, out = self.run_cli(api, "schedule", "--video-id", VIDEO, "--publish-at", self.NEW,
-                                 "--now", "2026-12-09T12:00:00Z", *IDS)
-        self.assertEqual((code, out["changed"]), (0, False), out)
-        self.assertEqual(self.intent_calls(), [])
-
-    def test_a_re_read_that_does_not_show_it_leaves_the_claim_open(self):
-        api = StatusApi(apply_update=False)
-        code, out = self.run_cli(api, "schedule", "--video-id", VIDEO, "--publish-at", self.NEW,
-                                 "--now", "2026-12-09T12:00:00Z", *IDS)
-        self.assertEqual(code, 2)
-        self.assertTrue(out["uncertain"])
-        self.assertEqual(self.intent_calls(), ["claim-intent"])
-
-    def test_a_4xx_fails_the_intent(self):
-        api = StatusApi()
-        real = api.__call__
-
-        def refuse_put(method, url, headers, body):
-            if method == "PUT":
-                api.calls.append({"method": method, "name": "videos", "url": url})
-                return 400, json.dumps({"error": {"errors": [{"reason": "invalidPublishAt"}],
-                                                  "message": "bad"}}).encode()
-            return real(method, url, headers, body)
-        code, out = self.run_cli(refuse_put, "schedule", "--video-id", VIDEO, "--publish-at", self.NEW,
-                                 "--now", "2026-12-09T12:00:00Z", *IDS)
-        self.assertEqual((code, out["intent"]), (2, "failed"), out)
+class NoReTime(unittest.TestCase):
+    def test_a_video_s_time_is_never_moved_by_a_run(self):
+        # A re-time is the publishing queue's, guarded against the 2026-11-17 early publish (ADR-684,
+        # point 10) and moved only by the recipe's `move-publication-set` (ADR-694).
+        import contextlib
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            apply_video.parser().parse_args(["schedule", "--video-id", VIDEO, "--publish-at", "2027-02-02T00:00:00Z"])
 
 
 if __name__ == "__main__":

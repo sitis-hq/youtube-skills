@@ -48,7 +48,6 @@ VIDEO_ID = r"[A-Za-z0-9_-]{11}"
 DATE = r"\d{4}-\d{2}-\d{2}"
 SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
 SHA = r"[0-9a-f]{12}"
-INSTANT = r"\d{8}T\d{6}Z"
 
 
 class Refusal(Exception):
@@ -135,24 +134,14 @@ def _date(value: str) -> str:
         raise Refusal(f"date must be YYYY-MM-DD, got {value!r}") from None
 
 
-def _instant(value: str) -> str:
-    """A UTC instant, compact in the key: the same time written two ways is one intention."""
-    from datetime import datetime, timezone
-    try:
-        at = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
-    except ValueError:
-        raise Refusal(f"publish-at must be an ISO time with a zone, got {value!r}") from None
-    if at.tzinfo is None:
-        raise Refusal(f"publish-at must carry its zone (Z for UTC), got {value!r}")
-    return at.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-
-
 _comment = _check(COMMENT_ID, "comment id")
 _video = _check(VIDEO_ID, "video id (11 characters)")
 _part = _check("(banner|avatar)", "branding part (banner or avatar; a watermark is the watermark verb)")
 _area = _check("(channel|upload-defaults|home-tab)", "settings area (channel, upload-defaults or home-tab)")
 
 # Each verb: its parts (flag → parser), how the key is formed, and the pattern a stored key matches.
+# A video's upload, its time and its visibility have no verb: they are the publishing queue's acts,
+# never a run's (ADR-683, ADR-694), so no step can claim one.
 # A key that does not come from here is refused by claim/commit/fail: a hand-made key that differs
 # by one character from yesterday's is a second action, and nothing else would notice.
 VERBS: dict[str, dict[str, Any]] = {
@@ -191,16 +180,9 @@ VERBS: dict[str, dict[str, Any]] = {
                  "doc": "applying a desired state (JSON) to channel settings, upload defaults or the home tab",
                  "make": lambda p: f"settings:{p['area']}:{p['state_file']}",
                  "pattern": f"settings:(channel|upload-defaults|home-tab):{SHA}"},
-    "upload": {"parts": {"file": digest_file}, "doc": "uploading a video file; the same file is one upload, whatever its metadata",
-               "make": lambda p: f"upload:video:{p['file']}",
-               "pattern": f"upload:video:{SHA}"},
     "playlist": {"parts": {"title": str}, "doc": "creating a playlist; its title is its identity",
                  "make": lambda p: f"playlist:create:{slugify(p['title'])}",
                  "pattern": f"playlist:create:{SLUG}"},
-    "schedule": {"parts": {"video_id": _video, "publish_at": _instant},
-                 "doc": "moving a scheduled (private) video's publish time; it stays private until then",
-                 "make": lambda p: f"schedule:video:{p['video_id']}:{p['publish_at']}",
-                 "pattern": f"schedule:video:{VIDEO_ID}:{INSTANT}"},
     "metadata": {"parts": {"video_id": _video, "state_file": digest_state},
                  "doc": "changing a video's title, description or tags to a desired state (JSON)",
                  "make": lambda p: f"metadata:video:{p['video_id']}:{p['state_file']}",
@@ -334,7 +316,7 @@ def fail(key: str, ids: dict[str, str], reason: str) -> dict[str, Any]:
 VERB_OF_PATTERN = [(re.compile(f"^{v['pattern']}$"), name) for name, v in VERBS.items()]
 GROUP = {"reply": "community", "pin": "community", "heart": "community", "hide": "community",
          "report": "community", "post": "community", "ab": "videos", "thumbnail": "videos",
-         "metadata": "videos", "schedule": "videos", "upload": "videos", "watermark": "channel", "branding": "channel",
+         "metadata": "videos", "watermark": "channel", "branding": "channel",
          "settings": "channel", "playlist": "channel"}
 
 

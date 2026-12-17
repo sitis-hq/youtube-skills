@@ -13,14 +13,10 @@
       Key: thumbnail:video:<id>:<digest of the file>. The API cannot read a custom image back, so
       the 2xx answer is the evidence and the output says to look at the watch page.
 
-  apply_video.py schedule --video-id ID --publish-at 2027-02-02T00:00:00Z
-      Move a scheduled video's publish time: status.publishAt, with privacyStatus private, the rest of
-      the status sent back as it is (part=status replaces the whole status). Only a video that is
-      private now: a public video is never made private, and a time in the past is refused (YouTube
-      would publish at once). The status is re-read and the new time checked. The same time already
-      set → no claim, no write. Key: schedule:video:<id>:<the time, UTC>.
-
-Not here: thumbnail A/B tests (Studio only: youtube-studio/references/ab-test.md).
+Not here: a video's time, visibility or upload. Those are the publishing queue's acts, never a run's
+(ADR-683, ADR-694): a recipe proposes with `ai-integration enqueue-publications` and moves with
+`move-publication-set` (CONTRACT.md, rule 19). Nor a video a publication holds: it changes only
+through publishing. Nor thumbnail A/B tests (Studio only: youtube-studio/references/ab-test.md).
 
 Failure semantics, re-reads that wait for YouTube's read side, and the token: exactly as
 youtube-channel-setup's apply_channel.py, whose client this script uses. A 4xx means YouTube refused
@@ -163,80 +159,6 @@ def apply_metadata(client: Any, ids_fn, video_id: str, desired_path: str, dry_ru
     return {"ok": True, "changed": True, "acted": True, "key": key, "diff": changes, "units_used": client.units}
 
 
-STATUS_SETTABLE = ("privacyStatus", "publishAt", "license", "embeddable", "publicStatsViewable",
-                   "selfDeclaredMadeForKids", "containsSyntheticMedia")
-
-
-def read_status(client: Any, video_id: str) -> dict[str, Any]:
-    page = client.call("videos.list", "GET", ac.API + "videos", {"part": "status", "id": video_id})
-    items = page.get("items") or []
-    if not items:
-        raise Refusal(f"video {video_id} was not found, or this connection cannot see it")
-    return items[0].get("status") or {}
-
-
-def instant(value: Any):
-    from datetime import datetime, timezone
-    try:
-        at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return at.astimezone(timezone.utc) if at.tzinfo else None
-
-
-def schedule_left(status: dict[str, Any], at) -> list[dict[str, Any]]:
-    left = []
-    if status.get("privacyStatus") != "private":
-        left.append({"field": "privacyStatus", "from": status.get("privacyStatus"), "to": "private"})
-    if instant(status.get("publishAt")) != at:
-        left.append({"field": "publishAt", "from": status.get("publishAt"), "to": at.strftime("%Y-%m-%dT%H:%M:%SZ")})
-    return left
-
-
-def apply_schedule(client: Any, ids_fn, video_id: str, publish_at: str, now: str | None) -> dict[str, Any]:
-    from datetime import datetime, timezone
-    at = instant(publish_at)
-    if at is None:
-        raise Refusal(f"--publish-at must be an ISO time with its zone (Z for UTC), got {publish_at!r}")
-    current = instant(now) if now else datetime.now(timezone.utc)
-    if at <= current:
-        raise Refusal(f"{publish_at} has passed: a past publishAt would publish the video at once")
-    key = intent.build_key("schedule", video_id=video_id, publish_at=publish_at)
-    status = read_status(client, video_id)
-    if status.get("privacyStatus") != "private":
-        # Scheduling a public video would take it off the channel until then: never done here.
-        raise Refusal(f"video {video_id} is {status.get('privacyStatus')}, not a scheduled (private) video; "
-                      "a public video is never made private")
-    if not status.get("publishAt"):
-        # A private video without a time is kept private on purpose; a time would publish it later.
-        raise Refusal(f"video {video_id} is private without a publish time: only a scheduled video is moved")
-    changes = schedule_left(status, at)
-    if not changes:
-        return {"ok": True, "changed": False, "key": key, "units_used": client.units}
-    ids = ids_fn()
-    claimed = intent.claim(key, ids)
-    if not claimed["act"]:
-        out = ac._skipped(key, claimed, client)
-        out["diff"] = changes
-        return out
-    # The whole settable status goes back with only the time changed: a field left out would be reset.
-    sent = {k: v for k, v in status.items() if k in STATUS_SETTABLE}
-    sent.update(privacyStatus="private", publishAt=at.strftime("%Y-%m-%dT%H:%M:%SZ"))
-    body = json.dumps({"id": video_id, "status": sent}).encode("utf-8")
-    try:
-        client.call("videos.update", "PUT", ac.API + "videos", {"part": "status"}, body, "application/json")
-    except ApiError as e:
-        return ac._api_failure(key, ids, e, client, diff=changes)
-    try:
-        _, left, tries = ac.reread(lambda: read_status(client, video_id), lambda after: schedule_left(after, at))
-    except (ApiError, Refusal) as e:
-        return ac._uncertain(key, client, f"the re-read failed: {e}", diff=changes)
-    if left:
-        return ac._uncertain(key, client, f"{tries} re-reads do not show the new time", diff=changes, not_applied=left)
-    intent.commit(key, ids, {"diff": changes})
-    return {"ok": True, "changed": True, "acted": True, "key": key, "diff": changes, "units_used": client.units}
-
-
 def check_thumbnail(path: str) -> dict[str, Any]:
     info = ac.image_info(path)
     if info["width"] < THUMB_MIN_WIDTH:
@@ -274,9 +196,6 @@ def parser() -> argparse.ArgumentParser:
     m.add_argument("--dry-run", action="store_true", help="print the diff only; no claim, no write")
     t = sub.add_parser("thumbnail", help="set a video's custom thumbnail")
     t.add_argument("--image", required=True, help="JPEG or PNG, >= 640 px wide, <= 50 MB")
-    s = sub.add_parser("schedule", help="move a scheduled (private) video's publish time")
-    s.add_argument("--publish-at", required=True, help="the new time, ISO with its zone (Z for UTC)")
-    s.add_argument("--now", help="the present, for tests (default: the clock)")
     for sp in sub.choices.values():
         sp.add_argument("--video-id", required=True, help="the video (11 characters)")
         sp.add_argument("--spec-template-id", help="this run's Process id")
@@ -296,8 +215,6 @@ def main(argv: list[str] | None = None) -> int:
         video_id = check_video_id(args.video_id)
         if args.command == "metadata":
             out = apply_metadata(client, ids_fn, video_id, args.desired, args.dry_run)
-        elif args.command == "schedule":
-            out = apply_schedule(client, ids_fn, video_id, args.publish_at, args.now)
         else:
             out = apply_thumbnail(client, ids_fn, video_id, args.image)
     except ApiError as e:

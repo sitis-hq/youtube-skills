@@ -1,6 +1,6 @@
 ---
 name: youtube-metadata
-description: Write and check a video's titles, description, tags, hashtags, chapters and Shorts metadata, and plan thumbnail/title A/B tests (Test & Compare, judged by watch time). One generic rule set for every channel type — identity names kept verbatim, keywords from demand data, fixed parts from the recipe; check_metadata.py lints YouTube's hard limits; apply_video.py applies an approved change to a published video under an intent; upload_video.py uploads a new video once, resumable across runs. Use when a step writes or repackages metadata (Planning & optimization, the creation recipes) or prepares an A/B test.
+description: Write and check a video's titles, description, tags, hashtags, chapters and Shorts metadata, and plan thumbnail/title A/B tests (Test & Compare, judged by watch time). One generic rule set for every channel type — identity names kept verbatim, keywords from demand data, fixed parts from the recipe; check_metadata.py lints YouTube's hard limits; apply_video.py applies an approved change to a channel video no publication holds, under an intent. A new video is never uploaded from a run: its metadata is proposed to the publishing queue (CONTRACT.md, rule 19). Use when a step writes or repackages metadata (Planning & optimization, the creation recipes) or prepares an A/B test.
 ---
 
 # YouTube metadata
@@ -33,8 +33,9 @@ A metadata set has three sources, and this skill decides only the third's wordin
 3. Write several titles, the description (opening → recipe's fixed block → chapters → body →
    hashtags), tags and hashtags.
 4. Lint every candidate; fix every error; fix or justify every warning.
-5. Hand the chosen set to the step that applies it (Data API `videos.update` or Studio, behind an
-   intent reservation — youtube-studio / youtube-data). Keep the linted JSON as the step's artifact.
+5. Hand the chosen set on. For a new video it becomes the `metadata` of a proposed publication
+   (`CONTRACT.md`, rule 19); for a channel video no publication holds, `apply_video.py` applies it
+   under an intent. Keep the linted JSON as the step's artifact.
 
 ## Lint
 
@@ -54,21 +55,20 @@ description. `facts` gives lengths, bytes, the hashtags found and the parsed cha
 
 ## Applying to a published video
 
-After the owner's yes, a change goes out through one script; each command claims its intent key
-itself (`metadata:video:<id>:<desired state>`, `thumbnail:video:<id>:<image>`,
-`schedule:video:<id>:<time>`), so a repeated run skips:
+Only to a channel video no publication holds (`ai-integration list-publications` names none with its
+id). A video the publishing queue holds changes only through publishing: its read-back would hold a
+change made around it as a defect (ADR-684, point 13). After the owner's yes, a change goes out
+through one script; each command claims its intent key itself (`metadata:video:<id>:<desired state>`,
+`thumbnail:video:<id>:<image>`), so a repeated run skips:
 
 ```bash
 python3 <base>/scripts/apply_video.py metadata --video-id <id> --desired meta.json --dry-run   # show the owner the diff
 python3 <base>/scripts/apply_video.py metadata --video-id <id> --desired meta.json
 python3 <base>/scripts/apply_video.py thumbnail --video-id <id> --image thumb.jpg
-python3 <base>/scripts/apply_video.py schedule --video-id <id> --publish-at 2027-02-02T00:00:00Z
 ```
 
-- `schedule` moves a scheduled video's publish time: only a video that is private with a `publishAt`
-  now; a public video is never made private, a private one without a time is never given one, and a
-  time that has passed is refused. It sends the whole settable status back with only the time
-  changed, re-reads it and checks the new time.
+- No command moves a video's time or changes its visibility: a re-time is the queue's, guarded
+  (ADR-684, point 10), and a recipe moves its set with `move-publication-set` (ADR-694).
 
 - `meta.json` holds only the fields to set, out of `title`, `description`, `tags` (a list),
   `defaultLanguage`; lint it with `check_metadata.py` first. The script sends the whole snippet back
@@ -80,30 +80,17 @@ python3 <base>/scripts/apply_video.py schedule --video-id <id> --publish-at 2027
   change and ask the owner to make it by hand (the output's `playbook` says so).
 - Costs: videos.list 1 unit, videos.update and thumbnails.set 50 each.
 
-## Uploading a new video
+## A new video: proposed, never uploaded
 
-One upload per file, in two commands, so an interrupted upload resumes instead of uploading twice:
-
-```bash
-python3 <base>/scripts/upload_video.py start --file video.mp4 --meta meta.json   # claims, opens a session, sends nothing
-#   → store "session_uri" in the recipe's own record NOW, before any byte is sent
-python3 <base>/scripts/upload_video.py send --file video.mp4 --session <stored session_uri>
-```
-
-- `meta.json`: `title`, `description`, `tags`, `categoryId` (default 10), `defaultLanguage`,
-  `defaultAudioLanguage`, `publishAt` (ISO with zone; private until then) or `privacy`,
-  `selfDeclaredMadeForKids` (required), `containsSyntheticMedia` (optional). Lint the text with
-  `check_metadata.py` first; the script also refuses YouTube's hard limits before claiming.
-- The key is `upload:video:<digest of the file>` (`intent.py key upload --file`): the same file is one
-  upload whatever its metadata.
-- `start` on an open claim acts on nothing: run `send` with the stored session; with none stored the
-  outcome is unknown — ask the owner. A refused start fails the intent (no session, no video).
-- `send` asks the session what it holds before sending: all of it → takes the video id; part →
-  sends the rest; gone (expired after about a week, or cancelled) → `"uncertain": true`: do not
-  upload again, check Studio and tell the owner. Finished → the intent is committed with the id.
-- Then set the thumbnail with `apply_video.py thumbnail` and write the `publish` record.
-- Cost: 1 unit of the separate Video Uploads bucket (100 uploads a day). A video over 15 minutes
-  needs the channel's `long_uploads` to be `allowed` (youtube-data `data_api.py channels --mine`).
+No run uploads, schedules or publishes a video (ADR-683). The step writes the metadata above and
+proposes it with `ai-integration enqueue-publications` (`CONTRACT.md`, rule 19): the item's
+`metadata` is `title`, `description`, `caption` (null on YouTube), `tags`, `privacy` (`public` on
+YouTube: its scheduler makes nothing else public), `madeForKids`, `containsSyntheticMedia` (from
+`MUSIC_AI_GENERATED`) and `audio` (`original`). Lint the text with `check_metadata.py` first. The video
+and its one JPEG/PNG cover are named among the item's `assets` as artifacts of a finished run of the
+same instance; the worker uploads the video at the owner's approval and sets the cover as its
+thumbnail after processing (ADR-693, ADR-777). A video over 15 minutes needs the channel's
+`long_uploads` to be `allowed` (youtube-data `data_api.py channels --mine`).
 
 ## Shorts
 

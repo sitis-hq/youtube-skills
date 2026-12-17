@@ -76,12 +76,21 @@ class Keys(unittest.TestCase):
         self.assertEqual(intent.build_key("pin", comment_id="UgxAAAAAAAAAAAA"), "pin:comment:UgxAAAAAAAAAAAA")
         self.assertEqual(intent.build_key("post", date="2026-11-04", title="New single: Neon Hearts!"),
                          "post:community:2026-11-04:new-single-neon-hearts")
-        self.assertEqual(intent.check_key("upload:video:0123456789ab"), "upload:video:0123456789ab")
         self.assertEqual(intent.build_key("playlist", title="Dark Southern Lane!"),
                          "playlist:create:dark-southern-lane")
         self.assertEqual(intent.check_key("playlist:create:dark-southern-lane"), "playlist:create:dark-southern-lane")
         self.assertEqual(intent.build_key("ab", video_id="dQw4w9WgXcQ", date="2026-11-04"),
                          "ab:video:dQw4w9WgXcQ:2026-11-04")
+
+    def test_no_run_claims_an_upload_or_a_re_time(self):
+        # A video's upload and its time are the publishing queue's acts, never a run's (ADR-683, ADR-694):
+        # the helper has no key for them, so no step can claim one.
+        for verb in ("upload", "schedule"):
+            with self.subTest(verb=verb), self.assertRaises(intent.Refusal):
+                intent.build_key(verb, file=__file__, video_id="dQw4w9WgXcQ", publish_at="2027-02-02T00:00:00Z")
+        for key in ("upload:video:0123456789ab", "schedule:video:dQw4w9WgXcQ:20270202T000000Z"):
+            with self.subTest(key=key), self.assertRaises(intent.Refusal):
+                intent.check_key(key)
 
     def test_a_reply_to_a_reply_has_its_own_key(self):
         self.assertEqual(intent.build_key("reply", comment_id="UgxAAAAAAAAAAAA.9zBBBBBBBBBBB"),
