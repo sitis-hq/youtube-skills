@@ -111,7 +111,7 @@ class Timelines(unittest.TestCase):
 
 
 class NoPublications(unittest.TestCase):
-    def test_what_went_out_never_changes_the_plan(self):
+    def test_the_plan_takes_no_publish_records(self):
         # The plan reads a release's state only for dropped and for future dates, which no publication
         # changes, so it takes none (the publish records it used to take are retired, ADR-689).
         with self.assertRaises(TypeError):

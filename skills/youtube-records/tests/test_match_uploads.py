@@ -168,7 +168,7 @@ def pub(vid: str, set_key: str = f"release:{SPEC}", role: str = "full-16x9", fmt
         state: str = "published") -> dict:
     """One item of a `list-publications` answer that the platform holds as `vid`."""
     return {"id": f"pub-{vid}", "setKey": set_key, "destinationId": "dest", "role": role, "state": state,
-            "source": {"idea": None, "plan": None, "format": fmt}, "needsOwner": None,
+            "source": {"idea": None, "plan": None, "format": fmt}, "needsOwner": None, "metadata": {"title": "t"},
             "platformRef": {"id": vid, "url": None}, "visibility": None, "timing": {"kind": "on_approval"}}
 
 

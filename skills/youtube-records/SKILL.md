@@ -52,7 +52,7 @@ calls `ai-integration upsert-template-record` only for a valid record. Output is
 | `release_anchor` | `release_anchor:<Spec id>` | Create Music Release, with every write of the release's date or time | the platform's publishing queue, Create Music Release |
 | `pitched` | `pitched:<Spotify album id>` | Pitch a Song on Spotify | Pitch a Song on Spotify, Create Music Release, Analytics |
 | `pitch_reservation` | `pitch_reservation:channel` | Create Music Release | Pitch a Song on Spotify, Create Music Release |
-| `mix` | `mix:<Spec id>` | Create Music Release Mix | Create Music Release Mix |
+| `mix` | `mix:<Spec id>` | Create Music Release Mix | Create Music Release Mix (its overlap check). A mix written before the queue with `upload_key`, `upload_session`, `video_id` or status `published` is refused: the Mix's revision writes each again as `assembled` without them before the new shelf pin is used (rule 15: no fallback) |
 | `replied` | `replied:<commentId>:<action>` | Community | Community |
 
 `schema` gives each kind's fields with their meaning; read it before writing a kind for the first time.
@@ -95,8 +95,10 @@ calls `ai-integration upsert-template-record` only for a valid record. Output is
   out), `scheduled` (YouTube holds it for its time), `public` / `unlisted` / `private` (out),
   `on_platform` (held for the owner while the platform holds it: scheduled or out, the channel read
   tells), `unknown` (the outcome is not known: maybe out) or `closed` (rejected or cancelled).
-  `in_flight` and `unknown` are never "not out". An imported or scanned item has no recorded
-  visibility, so its `public` is the queue's word until the channel read confirms it. Its `format` is
+  `in_flight` and `unknown` are never "not out". An imported or scanned item (`record-publication`)
+  has no texts and no recorded visibility, so it reads `on_platform` and the channel read tells
+  whether it is public. The answer must be unfiltered: one read with `--role`, `--from` or `--to`
+  is missing items, and nothing in it says so. Its `format` is
   the source's, else the role's (`full-16x9`, `mix-long` long; `short-9x16`, `preview-9x16`,
   `story-a`, `story-b` short; `<role>-2` as its role).
 - **Which uploads are a release's.** `match-uploads --title <song> --audio-seconds <its length>

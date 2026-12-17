@@ -525,8 +525,9 @@ kind(Kind(
         "source": req(_text, "the recipe that makes it"),
         "idea": opt(_slug, "the idea made, without the idea: prefix; none for an own topic"),
         "submitted_at": opt(_datetime, "when it went to the distributor"),
-        "video_id": opt(_video, "the main video once out: its full-16x9 publication's platform id, copied "
-                                "from `list-publications`, never from a proposal"),
+        "video_id": opt(_video, "the main video once out: the platform id of its YouTube destination's "
+                                "full-16x9 publication, copied from `list-publications`, never from a "
+                                "proposal"),
         "moves": opt(_list_of(_move), "every change of date: {from, to, at} or FROM>TO; repeat the flag"),
         "note": opt(_text, "why it was dropped, or anything the next reader needs"),
         "distributor_state": opt(_enum(*DISTRIBUTOR_STATES),
@@ -797,9 +798,11 @@ def validate_stored(key: str, data: dict[str, Any]) -> str:
     k = KINDS[kind_name]
     if not k.versioned:
         # Its fields alone, as the platform reads them: a "v" beside them is not this kind's row.
-        if "v" in data:
-            raise Refusal(f"{key} carries \"v\": a {kind_name} row holds its fields alone, as the platform "
-                          f"reads it; write it again with `write {kind_name}`")
+        stored = {name for name, f in k.fields.items() if f.stored}
+        if set(data) - stored:
+            raise Refusal(f"{key} carries {', '.join(sorted(set(data) - stored))}: a {kind_name} row holds "
+                          f"{', '.join(sorted(stored))} alone, as the platform reads it; write it again with "
+                          f"`write {kind_name}`")
         fields = {**data, **(k.from_key(key) if k.from_key else {})}
     else:
         if data.get("v") != SCHEMA_VERSION:
@@ -1018,8 +1021,11 @@ def where_out(item: dict[str, Any]) -> str:
     if state in STATE_OUT:
         return STATE_OUT[state]
     if state in ("published", "verified"):
-        # An imported or scanned item has no recorded visibility: the channel read is what tells.
-        return item.get("visibility") or "public"
+        if item.get("visibility"):
+            return item["visibility"]
+        # The census and the scan record no texts and no visibility (`record-publication`): the queue
+        # knows the video is there, not whether it is public, and the channel read tells.
+        return "public" if item.get("metadata") else "on_platform"
     if state == "needs_owner":
         out = NEEDS_OWNER_OUT.get((item.get("needsOwner") or {}).get("reason"), "unknown")
         if out == "by_ref":
@@ -1697,8 +1703,13 @@ def main(argv: list[str] | None = None) -> int:
                 rel = json.loads(args.data)
             except json.JSONDecodeError as e:
                 raise Refusal(f"--data is not JSON: {e}") from None
-            facts = publication_facts(_load_json(args.publications)) if args.publications else []
             today = args.today or datetime.now(timezone.utc).date().isoformat()
+            # Only a committed release whose date has passed turns on what went out; judged without the
+            # publications it would read as active for ever.
+            if not args.publications and rel.get("status") == "committed" and str(rel.get("date")) <= today:
+                raise Refusal("a committed release past its date needs --publications: save `ai-integration "
+                              "list-publications` (no filter) and pass it")
+            facts = publication_facts(_load_json(args.publications)) if args.publications else []
             out = {"ok": True, "state": release_state(rel, facts, today)}
         elif args.command == "anchor":
             out = {"ok": True, "at": anchor_instant(args.date, args.time, args.timezone)}

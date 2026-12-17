@@ -77,6 +77,14 @@ class ReadingTheAnswer(unittest.TestCase):
         self.assertEqual(self.out(state="verified", visibility="unlisted"), "unlisted")
         self.assertEqual(self.out(state="published", visibility="private"), "private")
 
+    def test_an_imported_or_scanned_item_is_on_the_platform_with_its_visibility_unknown(self):
+        # `record-publication` records no texts and no visibility (the census and the scan): the queue
+        # knows the video is there, not whether it is public; the channel read tells.
+        recorded = {**item(state="verified"), "metadata": None}
+        self.assertEqual(records.publication_facts(answer(recorded))[0]["out"], "on_platform")
+        self.assertEqual(records.publication_facts(answer({**recorded, "visibility": "unlisted"}))[0]["out"],
+                         "unlisted")
+
     def test_an_unknown_outcome_is_never_read_as_not_out(self):
         self.assertEqual(self.out(state="needs_owner", reason="outcome_unknown", video=None), "unknown")
         # A reason this file does not know is never guessed to be "not out".
@@ -87,8 +95,8 @@ class ReadingTheAnswer(unittest.TestCase):
         self.assertEqual(self.out(state="needs_owner", reason="published_early"), "public")
 
     def test_every_hold_the_queue_knows_is_mapped(self):
-        # The queue's reasons (PublicationState.ts NEEDS_OWNER_REASONS). A new one fails here until it
-        # is read on purpose.
+        # The queue's reasons, copied from PublicationState.ts NEEDS_OWNER_REASONS: when the queue adds
+        # one, add it here and map it on purpose (until then it reads as unknown).
         self.assertEqual(sorted(records.NEEDS_OWNER_OUT), sorted((
             "too_late", "asset_changed", "too_close_to_retime", "published_early", "outcome_unknown",
             "release_changed", "quota_spent", "read_back_defect", "withdraw_at_platform", "retime_not_later",
@@ -173,6 +181,13 @@ class ReleaseState(unittest.TestCase):
             with self.subTest(it=it["setKey"] + it["state"]):
                 self.assertEqual(records.release_state(self.R, self.facts(it), "2026-12-05"), "active")
 
+    def test_a_committed_release_past_its_date_is_not_judged_without_the_publications(self):
+        code, out = run("state", "--data", json.dumps(self.R), "--today", "2026-12-05")
+        self.assertEqual(code, 2, out)
+        self.assertIn("--publications", out["error"])
+        code, out = run("state", "--data", json.dumps({**self.R, "status": "held"}), "--today", "2026-12-05")
+        self.assertEqual((code, out["state"]), (0, "lapsed"))
+
     def test_the_command_reads_the_publications(self):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d, "pubs.json")
@@ -191,9 +206,8 @@ class RetiredPublish(unittest.TestCase):
         with self.assertRaises(records.Refusal) as e:
             records.build("publish", self.FIELDS)
         self.assertIn("enqueue-publications", str(e.exception))
-        with tempfile.TemporaryDirectory() as d:
-            code, out = run("check", "publish", "--video-id", "dQw4w9WgXcQ", "--published-at",
-                            "2026-11-04T10:00:00Z", "--format", "long", "--title", "x", "--source", "y")
+        code, out = run("check", "publish", "--video-id", "dQw4w9WgXcQ", "--published-at",
+                        "2026-11-04T10:00:00Z", "--format", "long", "--title", "x", "--source", "y")
         self.assertEqual(code, 2)
         self.assertIn("retired", out["error"])
 
@@ -223,6 +237,9 @@ class ReleaseAnchor(unittest.TestCase):
                          "release_anchor")
         with self.assertRaises(records.Refusal):
             records.validate_stored(f"release_anchor:{SPEC}", {"at": "2026-12-18T10:00:00-03:00", "v": 1})
+        # The worker reads exactly one field: a second one, even the key's own, makes the row unreadable.
+        with self.assertRaises(records.Refusal):
+            records.validate_stored(f"release_anchor:{SPEC}", {"at": "2026-12-18T10:00:00-03:00", "spec": SPEC})
 
     def test_it_is_written_whole_never_merged(self):
         with self.assertRaises(records.Refusal) as e:
