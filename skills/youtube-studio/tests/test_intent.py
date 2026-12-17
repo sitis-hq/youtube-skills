@@ -92,6 +92,14 @@ class Keys(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(intent.Refusal):
                 intent.check_key(key)
 
+    def test_an_old_upload_or_re_time_claim_can_still_be_settled(self):
+        # Claims the uploading recipes left open must stay closable: a check that finds the video out
+        # commits it, one that proves nothing happened fails it. Only a new claim is refused.
+        for key in ("upload:video:0123456789ab", "schedule:video:dQw4w9WgXcQ:20270202T000000Z"):
+            with self.subTest(key=key):
+                self.assertEqual(intent.check_key(key, settling=True), key)
+                self.assertIsNotNone(intent.verb_of(key))
+
     def test_a_reply_to_a_reply_has_its_own_key(self):
         self.assertEqual(intent.build_key("reply", comment_id="UgxAAAAAAAAAAAA.9zBBBBBBBBBBB"),
                          "reply:comment:UgxAAAAAAAAAAAA.9zBBBBBBBBBBB")
@@ -273,6 +281,13 @@ class Digest(unittest.TestCase):
         self.assertEqual([u["verb"] for u in out["uncertain"]], ["post"])
         self.assertEqual(out["failed"][0]["reason"], "403")
         self.assertEqual(out["not_channel_actions"], {"Create Music Release": 1})
+
+    def test_an_old_upload_left_open_is_still_shown_as_uncertain(self):
+        # The uploading recipes' open claims are the one trace of an upload whose outcome nobody knows.
+        cmr = self.file([{"key": "claim:upload:video:0123456789ab", "updatedAt": "2026-11-20T10:00:00Z",
+                          "data": {"status": "claimed"}}])
+        out = intent.digest([("Create Music Release", cmr)], "2026-11-17", "2026-11-23")
+        self.assertEqual([u["verb"] for u in out["uncertain"]], ["upload"])
 
     def test_the_command_line_takes_name_equals_file(self):
         path = self.file([])

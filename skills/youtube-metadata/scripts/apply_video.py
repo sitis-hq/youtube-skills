@@ -29,9 +29,6 @@ Data API v3 reference read 2026-11-23:
     snippet also snippet.title and snippet.categoryId, are required; settable snippet fields
     include categoryId, defaultLanguage, description, tags[], title; a property the request leaves
     out that has a value is deleted; 50 units. videos.list costs 1 unit.
-  https://developers.google.com/youtube/v3/docs/videos#status — status.publishAt can be set only while
-    privacyStatus is private; settable status fields are privacyStatus, publishAt, license, embeddable,
-    publicStatsViewable, selfDeclaredMadeForKids, containsSyntheticMedia (videos.update, part=status).
   https://developers.google.com/youtube/v3/docs/thumbnails/set — POST to the upload URL with
     videoId; image/jpeg or image/png, at most 50 MB; about 50 units. YouTube Help 72431 (read
     2026-11-04, as youtube-thumbnail-check states it): 16:9, at least 640 px wide.

@@ -189,6 +189,12 @@ VERBS: dict[str, dict[str, Any]] = {
                  "pattern": f"metadata:video:{VIDEO_ID}:{SHA}"},
 }
 KEY_PATTERNS = [re.compile(f"^{v['pattern']}$") for v in VERBS.values()]
+# Keys of acts no run makes any more: the uploading recipes' video uploads and re-times. No new claim
+# is taken under them, but an open one must stay closable (commit when a check finds the video out,
+# fail when nothing happened) and stay visible in the digest as uncertain.
+RETIRED_PATTERNS = {"upload": f"upload:video:{SHA}", "schedule": f"schedule:video:{VIDEO_ID}:\\d{{8}}T\\d{{6}}Z"}
+RETIRED_DOC = {"upload": "uploading a video file (retired: uploads are the publishing queue's)",
+               "schedule": "moving a scheduled video's publish time (retired: the publishing queue's)"}
 
 
 def build_key(verb: str, **parts: str) -> str:
@@ -203,8 +209,11 @@ def build_key(verb: str, **parts: str) -> str:
     return spec["make"](parsed)
 
 
-def check_key(key: str) -> str:
+def check_key(key: str, *, settling: bool = False) -> str:
+    """A key `key` builds; with `settling` (commit, fail) also a retired act's, to close an old claim."""
     key = key.strip()
+    if settling and any(re.match(f"^{p}$", key) for p in RETIRED_PATTERNS.values()):
+        return key
     if not any(p.match(key) for p in KEY_PATTERNS):
         raise Refusal(f"{key!r} is not a key this helper builds; get it from `intent.py key`")
     return key
@@ -282,7 +291,7 @@ def claim(key: str, ids: dict[str, str]) -> dict[str, Any]:
 
 
 def commit(key: str, ids: dict[str, str], result: Any = None) -> dict[str, Any]:
-    key = check_key(key)
+    key = check_key(key, settling=True)
     argv = ["commit-intent", *_scope(ids, key)]
     path = None
     if result is not None:
@@ -302,7 +311,7 @@ def commit(key: str, ids: dict[str, str], result: Any = None) -> dict[str, Any]:
 
 
 def fail(key: str, ids: dict[str, str], reason: str) -> dict[str, Any]:
-    key = check_key(key)
+    key = check_key(key, settling=True)
     if not reason.strip():
         raise Refusal("--reason is empty: say why the action did not happen")
     data = call_platform(["fail-intent", *_scope(ids, key), "--reason", reason])
@@ -313,10 +322,11 @@ def fail(key: str, ids: dict[str, str], reason: str) -> dict[str, Any]:
 
 # ── digest: what was done in a period ───────────────────────────────────────────────────────────
 
-VERB_OF_PATTERN = [(re.compile(f"^{v['pattern']}$"), name) for name, v in VERBS.items()]
+VERB_OF_PATTERN = [(re.compile(f"^{v['pattern']}$"), name) for name, v in VERBS.items()] + \
+    [(re.compile(f"^{p}$"), name) for name, p in RETIRED_PATTERNS.items()]
 GROUP = {"reply": "community", "pin": "community", "heart": "community", "hide": "community",
          "report": "community", "post": "community", "ab": "videos", "thumbnail": "videos",
-         "metadata": "videos", "watermark": "channel", "branding": "channel",
+         "metadata": "videos", "upload": "videos", "schedule": "videos", "watermark": "channel", "branding": "channel",
          "settings": "channel", "playlist": "channel"}
 
 
@@ -360,7 +370,7 @@ def digest(sources: list[tuple[str, str]], since: str, until: str) -> dict[str, 
                 other[recipe] = other.get(recipe, 0) + 1
                 continue
             data = r.get("data") if isinstance(r.get("data"), dict) else {}
-            row = {"recipe": recipe, "group": GROUP[verb], "verb": verb, "what": VERBS[verb]["doc"],
+            row = {"recipe": recipe, "group": GROUP[verb], "verb": verb, "what": VERBS[verb]["doc"] if verb in VERBS else RETIRED_DOC[verb],
                    "key": intent_key, "at": at, "result": data.get("result")}
             parts = intent_key.split(":")
             if parts[1] in ("video", "comment"):

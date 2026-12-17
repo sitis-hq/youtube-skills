@@ -56,7 +56,9 @@ description. `facts` gives lengths, bytes, the hashtags found and the parsed cha
 ## Applying to a published video
 
 Only to a channel video no publication holds (`ai-integration list-publications` names none with its
-id). A video the publishing queue holds changes only through publishing: its read-back would hold a
+id). That read reaches only this run's sets and those of the recipes the recipe declares, so a step
+that applies a change declares every creation recipe of the channel; a video it still cannot place is
+asked about, never assumed free. A video the publishing queue holds changes only through publishing: its read-back would hold a
 change made around it as a defect (ADR-684, point 13). After the owner's yes, a change goes out
 through one script; each command claims its intent key itself (`metadata:video:<id>:<desired state>`,
 `thumbnail:video:<id>:<image>`), so a repeated run skips:
