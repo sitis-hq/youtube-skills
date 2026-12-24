@@ -205,8 +205,10 @@ def r_write(t: Template, _: list[Template]) -> list[dict[str, Any]]:
 
 
 def r_origin(t: Template, _: list[Template]) -> list[dict[str, Any]]:
-    # `publication_records` was the release scan's list of record-publication calls with origin scan.
-    return _hits(t, [re.compile(r"--origin[ =]+[`\"']?scan\b"), re.compile(r"\bpublication_records\b")])
+    # The old scan asked "is this the song's video?" per upload (`youtube.confirm.offer`) and recorded
+    # the answer with origin scan. Its successor, `scan links`, also answers `publication_records`, but
+    # each of them is imported, so that name alone says nothing.
+    return _hits(t, [re.compile(r"--origin[ =]+[`\"']?scan\b"), re.compile(r"\bconfirm\.offer\b")])
 
 
 ENQUEUE = re.compile(r"\benqueue-publications\b")
@@ -245,7 +247,11 @@ def r_playlists(t: Template, _: list[Template]) -> list[dict[str, Any]]:
 # "(Story)" is not matched: older Shorts on the channel still carry it, and a step may look for it.
 OLD_TITLES = [re.compile(r"\[Artist\]\s*[–-]\s*\[Song Title\]"), re.compile(r"\bArtist\s*[–-]\s*Song\s*\("),
               re.compile(r"artist-song-format-subgenre"), re.compile(r"\bv2\b")]
-NEW_TITLES = ["(Official Music Video)", "(Official Lyric Video)", "(Visualizer)", "<Song> — <"]
+# The template's forms, in either notation a recipe writes a placeholder in (<Song> or [Song Title]).
+NEW_TITLES = {"(Official Music Video)": re.compile(r"\(Official Music Video\)"),
+              "(Official Lyric Video)": re.compile(r"\(Official Lyric Video\)"),
+              "(Visualizer)": re.compile(r"\(Visualizer\)"),
+              "<Song> — <angle>": re.compile(r"[<\[]Song(?: Title)?[>\]] — [<\[]")}
 
 
 def r_titles(t: Template, _: list[Template]) -> list[dict[str, Any]]:
@@ -254,7 +260,7 @@ def r_titles(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     out = _hits(t, OLD_TITLES)
     text = t.all_text()
     out += [{"where": "template", "text": f"the title template does not state {form}"}
-            for form in NEW_TITLES if form not in text]
+            for form, pat in NEW_TITLES.items() if not pat.search(text)]
     return out
 
 
@@ -279,7 +285,7 @@ def r_reporting(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     return _hits(t, [re.compile(r"\breporting\.py\b")])
 
 
-VELOCITY = [re.compile(r"\bvelocity:"), re.compile(r"\bvelocity records?\b"),
+VELOCITY = [re.compile(r"(?<![\w-])velocity:"), re.compile(r"\bvelocity records?\b"),
             re.compile(r"\brecords\.py\s+(?:write|check|update)\s+velocity\b"), re.compile(r"\bvelocity\.py\b")]
 
 
@@ -288,7 +294,8 @@ def r_velocity(t: Template, _: list[Template]) -> list[dict[str, Any]]:
 
 
 def r_studio(t: Template, _: list[Template]) -> list[dict[str, Any]]:
-    return _hits(t, [re.compile(r"\bstudio:"), re.compile(r"\bstudio records?\b"),
+    # Not "youtube-studio:", the skill that names its scripts so.
+    return _hits(t, [re.compile(r"(?<![\w-])studio:"), re.compile(r"\bstudio records?\b"),
                      re.compile(r"\brecords\.py\s+(?:write|check|update)\s+studio\b")])
 
 

@@ -124,7 +124,7 @@ class Origin(unittest.TestCase):
 
     def test_origin_scan_and_the_scans_record_list_are_red(self):
         t = template("Create Music Release", [{"subtasks": [
-            "each publication_records entry run as ai-integration record-publication <entry>"]}],
+            "confirm → in a run a person started: cmr.py await --offer <youtube.confirm.offer> --per-subject"]}],
             design="It records it with `record-publication --origin scan` once the owner says so.")
         res = recipe_audit.audit(recipe_audit.normalize([t]))
         self.assertEqual(sum(f["rule"] == "origin-scan" for f in res["findings"]), 2)
@@ -133,7 +133,8 @@ class Origin(unittest.TestCase):
 
     def test_an_imported_link_is_green(self):
         t = template("Create Music Release", [{"subtasks": [
-            "record each verified link with record-publication --origin imported --outcome verified"]}])
+            "record each verified link with record-publication --origin imported --outcome verified",
+            "run each publication_records entry scan links returns as ai-integration record-publication <entry>"]}])
         self.assertNotIn("origin-scan", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
 
 
@@ -185,6 +186,12 @@ class Titles(unittest.TestCase):
                        design=TITLES)
         self.assertNotIn("title-template", rules_hit(recipe_audit.audit(recipe_audit.normalize([new]))))
 
+    def test_the_recipes_square_bracket_placeholders_state_the_template_too(self):
+        t = template("Create Music Release", [{"subtasks": GOOD_PROPOSE}], reads=[MIX, REFRESH], tid=CMR,
+                     design="`[Song Title] (Official Lyric Video)`, `[Song Title] (Official Music Video)`, "
+                            "`[Song Title] (Visualizer)`; a Short `[Song Title] — [angle]`.")
+        self.assertNotIn("title-template", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
     def test_a_version_number_in_a_title_is_red(self):
         t = template("Create Music Release", [{"subtasks": GOOD_PROPOSE}], reads=[MIX, REFRESH], tid=CMR,
                      design=TITLES + " A second version is titled <Song> (Official Music Video) v2.")
@@ -226,6 +233,10 @@ class Statistics(unittest.TestCase):
             "Read Daily Data's velocity: and studio: records", "Run youtube-data: scripts/reporting.py reach"]}])
         self.assertTrue({"reporting-api", "velocity-outside-recon", "studio-records", "retired-templates"}
                         <= rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_the_youtube_studio_skill_is_no_studio_record(self):
+        t = template("YouTube Community", [{"subtasks": ["Claim it with youtube-studio: scripts/intent.py claim"]}])
+        self.assertNotIn("studio-records", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
 
     def test_recon_may_write_and_read_its_own_velocity(self):
         t = template("YouTube Recon", [{"subtasks": [
