@@ -298,14 +298,19 @@ def r_playlists(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     return out + _hits(t, [PLAYLIST_NONE], units=units)
 
 
-# The old forms: a title built from the artist, the song, a format label and the subgenre. A bare
-# "(Story)" is not matched: older Shorts on the channel still carry it, and a step may look for it.
-OLD_TITLES = [re.compile(r"\[Artist\]\s*[—–-]"), re.compile(r"\bArtist\s*[—–-]\s*(?:\[?Song)"),
-              re.compile(r"\[SubGenre\]"), re.compile(r"artist-song-format-subgenre"), re.compile(r"\bv2\b")]
+# The old forms: a title carrying the subgenre, a bare "(Visualizer)", a new version named by "what
+# differs" or by a number, and a rule that keeps the artist out of a title (the owner's decision of
+# 2026-12-24, after the titling research: the artist leads every long title, and a Short may carry
+# it). A bare "(Story)" is not matched: older Shorts on the channel still carry it.
+OLD_TITLES = [re.compile(r"\[SubGenre\]"), re.compile(r"artist-song-format-subgenre"), re.compile(r"\bv2\b"),
+              re.compile(r"\(Visualizer\)"), re.compile(r"[<\[]Type[>\]] – [<\[]what differs"),
+              re.compile(r"\b(?:never|no|not|neither|nor)\b(?: carry)?(?: the)? artist\b", re.I)]
 # The template's forms, in either notation a recipe writes a placeholder in (<Song> or [Song Title]).
-NEW_TITLES = {"(Official Music Video)": re.compile(r"\(Official Music Video\)"),
+NEW_TITLES = {"<Artist> - <Song> (<Type>)": re.compile(r"[<\[]Artist[>\]] - [<\[]Song(?: Title)?[>\]] \("),
+              "(Official Music Video)": re.compile(r"\(Official Music Video\)"),
               "(Official Lyric Video)": re.compile(r"\(Official Lyric Video\)"),
-              "(Visualizer)": re.compile(r"\(Visualizer\)"),
+              "(Official Visualizer)": re.compile(r"\(Official Visualizer\)"),
+              "a new version's (<Year> Version)": re.compile(r"\([<\[]Year[>\]] Version\)"),
               "<Song> — <angle>": re.compile(r"[<\[]Song(?: Title)?[>\]] — [<\[]")}
 
 
@@ -313,7 +318,9 @@ def r_titles(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     if not (any(t.is_(i) for i in RELEASE_WRITERS) and _enqueuing(t)):
         return []
     # "never \"v2\"" states the owner's rule; any other v2 or old form is a title still made the old way.
-    out = _hits(t, OLD_TITLES, keep=lambda s, m: not _negated(s, m))
+    # The artist rule is itself a negation ("never the artist"), so it is matched as it stands.
+    out = _hits(t, OLD_TITLES[:-1], keep=lambda s, m: not _negated(s, m))
+    out += _hits(t, OLD_TITLES[-1:], keep=lambda s, m: re.search(r"\btitle", s[max(0, m.start() - 60):m.end() + 60]) is not None)
     text = t.all_text()
     out += [{"where": "template", "text": f"the title template does not state {form}"}
             for form, pat in NEW_TITLES.items() if not pat.search(text)]
@@ -570,6 +577,32 @@ def r_meta(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     return out
 
 
+# #734 (owner, 2026-12-24): an item states what AI made of it, and the platform derives YouTube's
+# flag, Meta's label and DistroKid's Gen AI declaration from that; a recipe sets none of them itself.
+# The field's name comes with #734: until then a recipe names it as a placeholder marked "#734".
+AI_FACTS = ("visuals", "vocals", "instrumental", "mastering")
+SETS_FLAG = re.compile(r"\bcontainsSyntheticMedia\b")
+DK_GATE = re.compile(r"\bai_gate\b|\bAI-generated radio\b", re.I)
+
+
+def r_ai_use(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if not (any(t.is_(i) for i in RELEASE_WRITERS | {MIX_ID}) and _enqueuing(t)):
+        return []
+    out = []
+    for s in _enqueuing(t):
+        text = s.text()
+        out += [{"where": s.label(), "text": "sets containsSyntheticMedia itself: " + _clause(text, m)[:160]}
+                for m in SETS_FLAG.finditer(text) if not _negated(text, m)]
+        if "#734" not in text:
+            out.append({"where": s.label(), "text": "proposes without each item's AI use (#734)"})
+    missing = [f for f in AI_FACTS if not re.search(rf"\b{f}\b", t.all_text(), re.I)]
+    if missing:
+        out.append({"where": "template", "text": "the AI use leaves out " + ", ".join(missing)})
+    out += [{"where": s.label(), "text": "declares Gen AI on DistroKid from no derived value (#734)"}
+            for s in t.steps if DK_GATE.search(s.text()) and "#734" not in s.text()]
+    return out
+
+
 def r_stats(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     if t.name in STATS_READERS and "list-publication-stats" not in t.all_text():
         return [{"where": "template", "text": "judges the channel's own posts without list-publication-stats"}]
@@ -670,7 +703,8 @@ RULES = [
     Rule("playlists-in-metadata", ["#590", "#726"], "a proposing step names its items' playlists (ADR-1090)",
          r_playlists),
     Rule("title-template", ["#590"],
-         "a release's titles: <Song> (Official Music Video|Official Lyric Video|Visualizer), Shorts <Song> — <angle>",
+         "a release's titles: <Artist> - <Song> (Official Music Video|Official Lyric Video|Official Visualizer), "
+         "a new version (<Year> Version) [<Type>], Shorts <Song> — <angle>",
          r_titles),
     Rule("title-guard-refusals", ["#727"], "a proposing step acts on the queue's title and file refusals (ADR-1094)",
          r_title_guard),
@@ -702,6 +736,9 @@ RULES = [
     Rule("no-census", ["#591"],
          "no run maps or records posts from a listing; only the owner's links in a release's run (ADR-1099)",
          r_census),
+    Rule("ai-use", ["#734"],
+         "each proposed item states what AI made; containsSyntheticMedia and DistroKid's Gen AI are derived, never set",
+         r_ai_use),
     Rule("meta-reels", ["#732"],
          "a release's vertical cuts are proposed as Instagram and Facebook Reels in the same set, with their captions",
          r_meta),

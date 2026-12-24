@@ -44,8 +44,8 @@ def rules_hit(result: dict) -> set[str]:
 
 
 GOOD_PROPOSE = [
-    "1 Read MUSIC_AI_GENERATED; missing: ask the owner once and save it with ai-integration "
-    "update-project-credentials --kind config",
+    "1 State each item's AI use (metadata.aiUse, a placeholder name until #734: visuals none, stylised or "
+    "realistic; vocals; instrumental; mastering only); it never sets containsSyntheticMedia",
     "2 Propose with ai-integration enqueue-publications --set-key <its own set> --items-file items.json, "
     "each item's metadata naming the channel's playlists it joins (metadata.playlists); on "
     "PUBLICATION_TITLE_DUPLICATES_PUBLIC_POST recompose the title once, on PUBLICATION_FILE_ALREADY_POSTED stop",
@@ -61,7 +61,8 @@ PLANNING_PROPOSE = [
     "PUBLICATION_CHANNEL_CHANGE_ALREADY_OPEN say an earlier change waits",
     "3 The proposals are this step's last act: one line with how many wait for the owner in Publishing",
 ]
-TITLES = ("Long videos: <Song> (Official Music Video), <Song> (Official Lyric Video) or <Song> (Visualizer). "
+TITLES = ("Long videos: <Artist> - <Song> (Official Music Video), (Official Lyric Video) or (Official Visualizer); "
+          "a new version <Artist> - <Song> (<Year> Version) [Official Lyric Video]. "
           "Shorts: <Song> — <the angle of this cut>.")
 
 
@@ -198,14 +199,64 @@ class Titles(unittest.TestCase):
 
     def test_the_recipes_square_bracket_placeholders_state_the_template_too(self):
         t = template("Create Music Release", [{"subtasks": GOOD_PROPOSE}], reads=[MIX, REFRESH], tid=CMR,
-                     design="`[Song Title] (Official Lyric Video)`, `[Song Title] (Official Music Video)`, "
-                            "`[Song Title] (Visualizer)`; a Short `[Song Title] — [angle]`.")
+                     design="`[Artist] - [Song Title] (Official Lyric Video)`, `(Official Music Video)`, "
+                            "`(Official Visualizer)`; a new version `([Year] Version) [Official Lyric Video]`; "
+                            "a Short `[Song Title] — [angle]`.")
         self.assertNotIn("title-template", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
 
     def test_a_version_number_in_a_title_is_red(self):
         t = template("Create Music Release", [{"subtasks": GOOD_PROPOSE}], reads=[MIX, REFRESH], tid=CMR,
                      design=TITLES + " A second version is titled <Song> (Official Music Video) v2.")
         self.assertIn("title-template", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+
+class TitlesOfDecember(unittest.TestCase):
+    """The owner's decision of 2026-12-24 after the titling research: the artist leads a long title."""
+
+    def hit(self, design: str) -> set[str]:
+        t = template("Create Music Release", [{"subtasks": GOOD_PROPOSE}], reads=[MIX, REFRESH], tid=CMR, design=design)
+        return rules_hit(recipe_audit.audit(recipe_audit.normalize([t])))
+
+    def test_keeping_the_artist_out_of_a_title_is_red(self):
+        for old in (" A title carries the song, never the artist or the subgenre.",
+                    " A title SHALL NOT carry the artist.",
+                    " A bare <Song> (Visualizer) for an icons video.",
+                    " A new version is <Song> ([Type] – [what differs])."):
+            with self.subTest(old):
+                self.assertIn("title-template", self.hit(TITLES + old))
+
+    def test_an_optional_artist_on_a_short_and_no_subgenre_is_green(self):
+        self.assertNotIn("title-template", self.hit(
+            TITLES + " A Short may end with · <Artist> when room allows; never the subgenre in a title."))
+
+    def test_the_old_template_without_the_artist_is_red(self):
+        self.assertIn("title-template", self.hit(
+            "Long videos: <Song> (Official Music Video), (Official Lyric Video), (Official Visualizer); "
+            "a new version (<Year> Version). Shorts: <Song> — <the angle>."))
+
+
+class AiUse(unittest.TestCase):
+    """#734: an item states what AI made; the platform derives every flag and declaration."""
+
+    def hit(self, subtasks: list[str], name="Create Music Release", tid=CMR, distrokid: str | None = None) -> set[str]:
+        steps = [{"subtasks": subtasks}] + ([{"name": "Distribute single to DistroKid", "subtasks": [distrokid]}]
+                                           if distrokid else [])
+        t = template(name, steps, reads=[MIX, REFRESH], tid=tid, design=TITLES)
+        return rules_hit(recipe_audit.audit(recipe_audit.normalize([t])))
+
+    def test_setting_the_flag_from_a_config_key_is_red(self):
+        old = ["1 Read MUSIC_AI_GENERATED and set each item's metadata.containsSyntheticMedia to it"] + GOOD_PROPOSE[1:]
+        self.assertIn("ai-use", self.hit(old))
+        self.assertIn("ai-use", self.hit(old, "Create Music Release Mix", MIX))
+
+    def test_stating_the_facts_with_the_marked_placeholder_is_green(self):
+        self.assertNotIn("ai-use", self.hit(GOOD_PROPOSE))
+
+    def test_a_distrokid_gen_ai_click_from_no_derived_value_is_red(self):
+        dk = "19. Click AI-generated radio Yes, tick ai_music and full audio"
+        self.assertIn("ai-use", self.hit(GOOD_PROPOSE, distrokid=dk))
+        self.assertNotIn("ai-use", self.hit(GOOD_PROPOSE, distrokid=dk + ", as the Gen AI value derived from the "
+                                                                       "release's AI use (#734) says"))
 
 
 class Probes(unittest.TestCase):
