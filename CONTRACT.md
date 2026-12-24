@@ -135,7 +135,6 @@ A step declares exactly the keys it uses, with `declare-cred-key` on that step.
 | `POYO_API_KEY` | secret | the owner | `poyo` image generation |
 | `LINK_<NAME>` (e.g. `LINK_SPOTIFY`, `LINK_APPLE_MUSIC`, `LINK_INSTAGRAM`, `LINK_WEBSITE`) | config | Onboarding step 13, with `update-project-credentials` | links a recipe must put into descriptions or the About page |
 | `BUSINESS_EMAIL` | config | Onboarding step 13, with `update-project-credentials` | the channel's business contact, for the About page and descriptions |
-| `MUSIC_AI_GENERATED` | config | the first proposing step that finds it missing asks the owner once and sets it with `update-project-credentials --kind config` | `true`/`false`: this project's music is made with AI; every proposal sets its item's `metadata.containsSyntheticMedia` from it (YouTube Help 14328491) |
 
 If none of a step's declared keys is usable, the run pauses and the owner is told; when only some are
 missing, the run goes on and the owner is told which. A step needing a missing key stops and asks for
@@ -447,8 +446,12 @@ schedules, re-times, unlists or deletes a video itself, and none writes a record
   item is given (null where it has none): `destinationId`, `role`, `source` (rule 14), `metadata`,
   `links`, `timing`, `timeBinding`, `assets`, `follows`.
   - `metadata.privacy` is `public` on YouTube: its scheduler makes nothing else public, and the
-    worker refuses any other at the act, after the owner approved it. `containsSyntheticMedia` comes
-    from `MUSIC_AI_GENERATED` (rule 6); `audio` is `original`.
+    worker refuses any other at the act, after the owner approved it. `audio` is `original`.
+  - Each item states its AI use (board issue #734 names the field): its visuals (none, stylised or
+    realistic), whether its vocals and its instrumental were generated, or AI touched only the
+    mastering, each from what the step that made the file actually used. The platform derives
+    YouTube's `containsSyntheticMedia`, Meta's AI label and the distributor's Gen AI declaration
+    from it; a recipe sets none of them itself and names no model as the basis.
   - `source.format` is always `long` or `short`: a video item without it gets no cover.
   - `assets` name files, never upload them: each is `{runId, s3Key, role, mime}`, an artifact of a
     finished run of the same instance, so a step proposes the files earlier steps made. A video item
@@ -462,18 +465,21 @@ schedules, re-times, unlists or deletes a video itself, and none writes a record
   - Texts go out as written: the worker writes no address into a text, so a description carries no
     placeholder. Which item must be on the platform before another goes is a `link` (`needs`:
     `handed_off` or `public`), not a text.
-  - Titles of a release's own videos (the owner's template, 2026-12-24): a long video is
-    "<Song> (Official Music Video)", "<Song> (Official Lyric Video)" or "<Song> (Visualizer)", by
-    what it shows; a new version of the same type names what differs inside the bracket
-    ("<Song> (Official Lyric Video – Live Session)"), never a number. A Short is
-    "<Song> — <the angle of this cut>", the song within its first 40 characters, each Short of a song
-    with its own angle. The subgenre is the item's first tag, never in the title (youtube-strategy
+  - Titles of a release's own videos (the owner's template, 2026-12-24, after the titling research):
+    a long video is "<Artist> - <Song> (Official Lyric Video)", "(Official Visualizer)" or
+    "(Official Music Video)" by what it shows, the last only for a real music video; a new version of
+    an old song is "<Artist> - <Song> (<Year> Version) [<Type>]", never a number. A Short is
+    "<Song> — <the angle of this cut>", the artist at its end only when room allows, the song within
+    its first 40 characters, each Short of a song with its own angle. The subgenre is the item's first tag, never in the title (youtube-strategy
     `channel-types.md`, "When a music-artist mix is possible"). On Instagram and Facebook the
-    caption's first line is the angle, then the song's title, with 3 to 5 hashtags; the same file is
+    caption's first line is the angle, then the song's title, with 3 to 5 hashtags (at most 5, in the
+    caption); the same file is
     never proposed twice to one Instagram account.
   - `metadata.playlists` names the channel's own playlists a YouTube video joins, by id and title,
-    read with youtube-data `data_api.py playlists --mine`; none that fits is `[]`. A run never
-    creates one while proposing: a new playlist is a channel change (ADR-1090).
+    read with youtube-data `data_api.py playlists --mine`; none that fits is `[]`. A playlist is chosen by its
+    stated purpose, its description. A run never creates one while proposing: the channel's
+    playlists are YouTube Planning's alone to create and rename, through its channel change
+    (ADR-1090, the owner's decision of 2026-12-24).
 - **The proposal is the step's last act.** Nothing in the chat waits for the owner before or after
   it: he approves in Publishing (rule 9). The questions a proposing step may still ask are the
   owner's links to an old release's posts (ADR-897), the release's own date while it is held
