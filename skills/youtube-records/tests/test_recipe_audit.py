@@ -44,8 +44,9 @@ def rules_hit(result: dict) -> set[str]:
 
 
 GOOD_PROPOSE = [
-    "1 State each item's AI use (metadata.aiUse, a placeholder name until #734: visuals none, stylised or "
-    "realistic; vocals; instrumental; mastering only); it never sets containsSyntheticMedia",
+    "1 State each item's metadata.generativeAi (visuals stylised_stills or realistic_stills, vocals and "
+    "instrumental generated, ADR-1103); it never sends containsSyntheticMedia; on PUBLICATION_SOUND_FACT_DIFFERS "
+    "stop and name the item",
     "2 Propose with ai-integration enqueue-publications --set-key <its own set> --items-file items.json, "
     "each item's metadata naming the channel's playlists it joins (metadata.playlists); on "
     "PUBLICATION_TITLE_DUPLICATES_PUBLIC_POST recompose the title once, on PUBLICATION_FILE_ALREADY_POSTED stop",
@@ -257,14 +258,21 @@ class AiUse(unittest.TestCase):
                       design=TITLES + " The platform derives YouTube's `containsSyntheticMedia` from it.")
         self.assertNotIn("ai-use", rules_hit(recipe_audit.audit(recipe_audit.normalize([ok]))))
 
-    def test_stating_the_facts_with_the_marked_placeholder_is_green(self):
+    def test_stating_generative_ai_is_green(self):
         self.assertNotIn("ai-use", self.hit(GOOD_PROPOSE))
+
+    def test_the_placeholder_or_a_release_deaf_to_the_sound_refusal_is_red(self):
+        old = ["1 State each item's AI use (metadata.aiUse, #734: a placeholder name): visuals, vocals, instrumental; "
+               "it never sends containsSyntheticMedia; on PUBLICATION_SOUND_FACT_DIFFERS stop"] + GOOD_PROPOSE[1:]
+        self.assertIn("ai-use", self.hit(old))
+        deaf = [GOOD_PROPOSE[0].replace("; on PUBLICATION_SOUND_FACT_DIFFERS stop and name the item", "")] + GOOD_PROPOSE[1:]
+        self.assertIn("ai-use", self.hit(deaf))
+        self.assertNotIn("ai-use", self.hit(deaf, "Create Music Release Mix", MIX))
 
     def test_a_distrokid_gen_ai_click_from_no_derived_value_is_red(self):
         dk = "19. Click AI-generated radio Yes, tick ai_music and full audio"
         self.assertIn("ai-use", self.hit(GOOD_PROPOSE, distrokid=dk))
-        self.assertNotIn("ai-use", self.hit(GOOD_PROPOSE, distrokid=dk + ", as the Gen AI value derived from the "
-                                                                       "release's AI use (#734) says"))
+        self.assertNotIn("ai-use", self.hit(GOOD_PROPOSE, distrokid=dk + ", as ai-integration ai-disclosure answers"))
 
 
 class Probes(unittest.TestCase):

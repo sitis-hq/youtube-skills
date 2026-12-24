@@ -447,11 +447,14 @@ schedules, re-times, unlists or deletes a video itself, and none writes a record
   `links`, `timing`, `timeBinding`, `assets`, `follows`.
   - `metadata.privacy` is `public` on YouTube: its scheduler makes nothing else public, and the
     worker refuses any other at the act, after the owner approved it. `audio` is `original`.
-  - Each item states its AI use (board issue #734 names the field): its visuals (none, stylised or
-    realistic), whether its vocals and its instrumental were generated, or AI touched only the
-    mastering, each from what the step that made the file actually used. The platform derives
-    YouTube's `containsSyntheticMedia`, Meta's AI label and the distributor's Gen AI declaration
-    from it; a recipe sets none of them itself and names no model as the basis.
+  - `metadata.generativeAi` states what generative AI made in the item (ADR-1103): `visuals`
+    (`not_generated`, `stylised_stills`, `realistic_stills`, `stylised_motion`, `realistic_motion`),
+    `vocals` and `instrumental` (`generated`, `not_generated`, `absent`), each from what the step
+    that made the file actually used, never from a model's name (`ai-integration ai-disclosure
+    --help`). The platform derives YouTube's flag, Meta's AI label and the distributor's answer from
+    it; the queue refuses `containsSyntheticMedia`. A release's or a refresh's posts state one origin
+    of the song's sound (`PUBLICATION_SOUND_FACT_DIFFERS`). A distributor step declares what
+    `ai-disclosure` answers for the cover art and the song's sound.
   - `source.format` is always `long` or `short`: a video item without it gets no cover.
   - `assets` name files, never upload them: each is `{runId, s3Key, role, mime}`, an artifact of a
     finished run of the same instance, so a step proposes the files earlier steps made. A video item

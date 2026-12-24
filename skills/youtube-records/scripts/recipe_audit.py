@@ -577,13 +577,16 @@ def r_meta(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     return out
 
 
-# #734 (owner, 2026-12-24): an item states what AI made of it, and the platform derives YouTube's
-# flag, Meta's label and DistroKid's Gen AI declaration from that; a recipe sets none of them itself.
-# The field's name comes with #734: until then a recipe names it as a placeholder marked "#734".
-AI_FACTS = ("visuals", "vocals", "instrumental", "mastering")
+# ADR-1103 (#734): an item states `metadata.generativeAi` {visuals, vocals, instrumental}, from what its
+# step used; the platform derives YouTube's flag, Meta's label and the distributor's answer, and the
+# queue refuses `containsSyntheticMedia`. A release's posts state one origin of the song's sound
+# (PUBLICATION_SOUND_FACT_DIFFERS), and DistroKid is told what `ai-disclosure` answers.
+AI_FACTS = ("visuals", "vocals", "instrumental")
+AI_WORDS = re.compile(r"\b(?:not_generated|stylised_stills|realistic_stills|stylised_motion|realistic_motion)\b")
 SETS_FLAG = re.compile(r"\bcontainsSyntheticMedia\b")
 SETS_FROM = re.compile(r"\bcontainsSyntheticMedia`?\s*(?:from\b|as\b|to\b|:|=)")
 DK_GATE = re.compile(r"\bai_gate\b|\bAI-generated radio\b", re.I)
+PLACEHOLDER = re.compile(r"\baiUse\b|\bmasteringOnly\b|#734: a placeholder")
 
 
 def r_ai_use(t: Template, _: list[Template]) -> list[dict[str, Any]]:
@@ -592,19 +595,23 @@ def r_ai_use(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     out = []
     for s in _enqueuing(t):
         text = s.text()
-        out += [{"where": s.label(), "text": "sets containsSyntheticMedia itself: " + _clause(text, m)[:160]}
+        out += [{"where": s.label(), "text": "sends containsSyntheticMedia itself: " + _clause(text, m)[:160]}
                 for m in SETS_FLAG.finditer(text) if not _negated(text, m)]
-        if "#734" not in text:
-            out.append({"where": s.label(), "text": "proposes without each item's AI use (#734)"})
+        if "generativeAi" not in text:
+            out.append({"where": s.label(), "text": "proposes without each item's metadata.generativeAi (ADR-1103)"})
+        if any(t.is_(i) for i in RELEASE_WRITERS) and "PUBLICATION_SOUND_FACT_DIFFERS" not in text:
+            out.append({"where": s.label(), "text": "does not act on PUBLICATION_SOUND_FACT_DIFFERS (ADR-1103)"})
     # The prose may still set it where no step does: an item's field list in the design or a criterion.
     steps = {s.label() for s in _enqueuing(t)}
     out += [f for f in _hits(t, [SETS_FROM], keep=lambda s, m: not _negated(s, m)
                              and "deriv" not in s[max(0, m.start() - 40):m.start()]) if f["where"] not in steps]
-    missing = [f for f in AI_FACTS if not re.search(rf"\b{f}\b", t.all_text(), re.I)]
-    if missing:
-        out.append({"where": "template", "text": "the AI use leaves out " + ", ".join(missing)})
-    out += [{"where": s.label(), "text": "declares Gen AI on DistroKid from no derived value (#734)"}
-            for s in t.steps if DK_GATE.search(s.text()) and "#734" not in s.text()]
+    text = t.all_text()
+    missing = [f for f in AI_FACTS if not re.search(rf"\b{f}\b", text)]
+    if missing or not AI_WORDS.search(text):
+        out.append({"where": "template", "text": "generativeAi's words are not stated: " + ", ".join(missing or ["its kinds"])})
+    out += _hits(t, [PLACEHOLDER])
+    out += [{"where": s.label(), "text": "declares Gen AI on DistroKid without ai-integration ai-disclosure (ADR-1103)"}
+            for s in t.steps if DK_GATE.search(s.text()) and "ai-disclosure" not in s.text()]
     return out
 
 
@@ -742,7 +749,8 @@ RULES = [
          "no run maps or records posts from a listing; only the owner's links in a release's run (ADR-1099)",
          r_census),
     Rule("ai-use", ["#734"],
-         "each proposed item states what AI made; containsSyntheticMedia and DistroKid's Gen AI are derived, never set",
+         "each proposed item states metadata.generativeAi; containsSyntheticMedia and DistroKid's Gen AI are derived "
+         "(ai-disclosure), never set; a release acts on PUBLICATION_SOUND_FACT_DIFFERS (ADR-1103)",
          r_ai_use),
     Rule("meta-reels", ["#732"],
          "a release's vertical cuts are proposed as Instagram and Facebook Reels in the same set, with their captions",
