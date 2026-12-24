@@ -44,6 +44,7 @@ and shows the limit in the dialog; read it there before acting.
 5. **Publish** (top right). Nothing is applied until Publish.
 6. Audience default: **Settings** → **Channel** → **Advanced settings** → the audience choice → **Save**.
 
+(PENDING OWNER ANSWER, 2026-12-24: the public-page check below may move to `youtube-data: scripts/data_api.py channels --mine`, which now prints the About text, banner and avatar; until he answers it stands.)
 **Verify:** reload Customization and read the fields back; open the public channel page
 `https://www.youtube.com/channel/<channel_id>` and check the picture and name show (the picture can
 take a while to propagate — say so rather than retrying the upload). Commit with the fields changed.
