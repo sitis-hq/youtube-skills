@@ -667,6 +667,7 @@ class Playlists(Patched):
         doc = json.loads(out)
         self.assertEqual([(p["id"][-1], p["title"], p["privacy"], p["item_count"]) for p in doc["playlists"]],
                          [("1", "List 1", "public", 3), ("2", "List 2", "private", 3), ("3", "List 3", "unlisted", 0)])
+        self.assertEqual({p["description"] for p in doc["playlists"]}, {"d"})
         self.assertEqual(len(fake.calls), 2)
         self.assertEqual(doc["quota"]["data_api_units"], 2)
         self.assertTrue(all(c[0] == "GET" for c in fake.calls))

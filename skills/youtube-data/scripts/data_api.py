@@ -434,7 +434,10 @@ def cmd_playlists(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
         page = client.data_api("playlists", {"part": "snippet,status,contentDetails", "mine": "true",
                                              "maxResults": 50, "pageToken": token})
         for it in page.get("items", []):
+            # The description states a playlist's purpose: Planning writes it, and a creation recipe
+            # places a new video by it (the owner's decision of 2026-12-24).
             rows.append({"id": it.get("id"), "title": (it.get("snippet") or {}).get("title"),
+                         "description": (it.get("snippet") or {}).get("description") or "",
                          "privacy": (it.get("status") or {}).get("privacyStatus"),
                          "item_count": _int((it.get("contentDetails") or {}).get("itemCount"))})
         token = page.get("nextPageToken")
