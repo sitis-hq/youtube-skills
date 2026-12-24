@@ -646,6 +646,22 @@ class OldPostsLinks(unittest.TestCase):
         t = template("Create Music Release Mix", [{"subtasks": ["propose the mix"]}], tid=MIX)
         self.assertNotIn("old-posts-links", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
 
+class PlaylistPurpose(unittest.TestCase):
+    """#736: a rename carries the playlist's description, and Planning states the purpose on each one."""
+
+    def test_a_rename_without_its_description_is_red(self):
+        for design in ('playlists.json: [{"kind": "rename", "playlistId", "fromTitle", "title"}]',
+                       "a rename keeps its description, as propose-channel-change says"):
+            with self.subTest(design=design):
+                t = template("YouTube Planning", [{"subtasks": ["plan"]}], design=design)
+                self.assertIn("playlist-purpose", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_a_rename_with_its_purpose_is_green(self):
+        t = template("YouTube Planning", [{"subtasks": ["plan"]}],
+                     design='[{"kind": "rename", "playlistId", "fromTitle", "title", "description"}]; a rename '
+                            "never keeps its description by null")
+        self.assertNotIn("playlist-purpose", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
 class Census(unittest.TestCase):
     """ADR-1099: no census; an old post is recorded only from the owner's link in a release's run."""
 

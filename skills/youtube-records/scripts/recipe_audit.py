@@ -599,6 +599,20 @@ def r_playlist_owner(t: Template, _: list[Template]) -> list[dict[str, Any]]:
 VERTICAL = re.compile(r"\b(?:short-9x16|preview-9x16|story-a|story-b)\b")
 
 
+# #736 (2afca4014): a playlist rename carries `description` (null keeps it, "" clears it), so Planning
+# states the purpose a new video is placed by on every create and every rename; a rename that keeps
+# whatever description stood would leave a playlist no creation recipe can match.
+RENAME_ENTRY = re.compile(r"\"kind\":\s*\"rename\"[^}\]]{0,160}")
+KEPT_DESCRIPTION = re.compile(r"\brename\b[^.;]{0,40}\b(?:keeps (?:its|the) (?:old )?description|carries none)\b")
+
+
+def r_playlist_purpose(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if t.name != PLANNING:
+        return []
+    out = _hits(t, [RENAME_ENTRY], keep=lambda s, m: "description" not in m.group(0))
+    return out + _hits(t, [KEPT_DESCRIPTION], keep=lambda s, m: not _negated(s, m)
+                       and not re.search(r"\b(?:never|not|no)\b", m.group(0)))
+
 def r_meta(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     if not any(t.is_(i) for i in RELEASE_WRITERS):
         return []
@@ -801,6 +815,9 @@ RULES = [
     Rule("playlist-owner", ["#726"],
          "Planning alone creates or renames playlists, from the channel's numbers with a reason each; others only place videos",
          r_playlist_owner),
+    Rule("playlist-purpose", ["#736", "#726"],
+         "Planning states each playlist's purpose as its description on every create and rename (#736)",
+         r_playlist_purpose),
     Rule("stats-readers", ["#614"], "Planning, Recon, Analytics and Channel Audit read list-publication-stats",
          r_stats),
     Rule("recon-velocity", ["#614"], "Recon takes its watch: videos' numbers and writes their velocity itself",
