@@ -31,8 +31,8 @@ two featured videos by video id.
    as planned (drag, or the move controls). Studio shows its own limit on sections — follow it.
 6. **Publish**.
 
-(PENDING OWNER ANSWER, 2026-12-24: the public-page check below may move to `youtube-data: scripts/data_api.py channels --mine`, which now prints the About text, banner and avatar; until he answers it stands.)
-**Verify:** reload the Home tab in Studio and compare with the plan; open
-`https://www.youtube.com/channel/<channel_id>` and check the featured video and the first sections.
+**Verify:** reload the Home tab in Studio and compare with the plan. The API has no read of the home
+sections or the featured video, and the public channel page is never read (#733): ask the owner to
+confirm that the featured video and the first sections show as planned.
 Commit with `{"sections": [...], "featured": {...}}`; on a refused Publish, `intent.py fail` with the
 message.

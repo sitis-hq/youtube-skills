@@ -44,10 +44,11 @@ and shows the limit in the dialog; read it there before acting.
 5. **Publish** (top right). Nothing is applied until Publish.
 6. Audience default: **Settings** → **Channel** → **Advanced settings** → the audience choice → **Save**.
 
-(PENDING OWNER ANSWER, 2026-12-24: the public-page check below may move to `youtube-data: scripts/data_api.py channels --mine`, which now prints the About text, banner and avatar; until he answers it stands.)
-**Verify:** reload Customization and read the fields back; open the public channel page
-`https://www.youtube.com/channel/<channel_id>` and check the picture and name show (the picture can
-take a while to propagate — say so rather than retrying the upload). Commit with the fields changed.
+**Verify:** reload Customization and read the fields back; then read the channel through the API with
+`youtube-data: scripts/data_api.py channels --mine` (the run's read-only token) and check its title,
+description, banner and avatar (`avatar_url`, `banner_url`) are the ones set (the picture can take a
+while to propagate — say so rather than retrying the upload). Never the public channel page (#733).
+What the API does not show (the links, the watermark's timing) the owner confirms when asked. Commit with the fields changed.
 If Publish failed, `intent.py fail` with the error text.
 
 Settings and links are not records: links are config credentials of the project (youtube-records).
