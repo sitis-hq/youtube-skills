@@ -206,7 +206,8 @@ def r_upload(t: Template, _: list[Template]) -> list[dict[str, Any]]:
 
 def r_write(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     issue = "#625" if t.name == PLANNING else "#726" if t.name == ONBOARDING else "#571"
-    return [{**f, "issue": issue} for f in _hits(t, WRITE, keep=lambda s, m: "--dry-run" not in _clause(s, m))]
+    return [{**f, "issue": issue} for f in _hits(t, WRITE, keep=lambda s, m: "--dry-run" not in _clause(s, m)
+                                                    and not _negated(s, m))]
 
 
 def r_origin(t: Template, _: list[Template]) -> list[dict[str, Any]]:
@@ -222,12 +223,12 @@ ENQUEUE = re.compile(r"\benqueue-publications\b")
 # move-publication-set: it moves the release's own date (ADR-692), which the chat may still confirm.
 PROPOSE = re.compile(r"\b(?:enqueue-publications|propose-post-edit|propose-channel-change|"
                      r"propose-publication-operation)\b")
-NEGATED = re.compile(r"\b(?:never|not|no|nor|without|nothing)\b[^.;]{0,40}$", re.I)
+NEGATED = re.compile(r"\b(?:never|not|no|nor|without|nothing)\b[^.;]{0,60}$", re.I)
 
 
 def _negated(text: str, m: re.Match[str]) -> bool:
     """The match sits in a prohibition ("never asking him to approve", "never \"v2\"")."""
-    return bool(NEGATED.search(text[max(0, m.start() - 60):m.start()]))
+    return bool(NEGATED.search(text[max(0, m.start() - 90):m.start()]))
 
 
 ASKS = re.compile(r"await-reply|\b[Bb]uttons?\b|\b[Ww]ait(?:s|ing)? (?:up to|for (?:his|the owner's|a) "
@@ -382,12 +383,14 @@ def r_retired(t: Template, _: list[Template]) -> list[dict[str, Any]]:
 
 
 PLAN_RECORDS = [re.compile(r"\brecords\.py\s+(?:write|check|update)\s+plan\b"),
-                re.compile(r"--key-prefix[ =]+[`\"']?plan:"), re.compile(r"\bplan:<"),
+                # A content-plan entry's key is `plan:<date>:<slot>` too (ADR-848, ADR-1095): only a
+                # record of that key, or a memory query of it, is the retired kind.
+                re.compile(r"--key-prefix[ =]+[`\"']?plan:"), re.compile(r"\bplan:<[^>\s]*>(?::<[^>\s]*>)?`?\s+records?\b"),
                 re.compile(r"\bplan records?\b", re.I), re.compile(r"`plan:?` records?\b")]
 
 
 def r_plan(t: Template, _: list[Template]) -> list[dict[str, Any]]:
-    return _hits(t, PLAN_RECORDS)
+    return _hits(t, PLAN_RECORDS, keep=lambda s, m: not _negated(s, m))
 
 
 def r_calendar_writer(t: Template, _: list[Template]) -> list[dict[str, Any]]:
@@ -480,8 +483,15 @@ BY_HAND = [re.compile(r"\bintent\.py\s+key\s+ab\b"), re.compile(r"\bclaim:ab:"),
 
 
 def r_by_hand(t: Template, _: list[Template]) -> list[dict[str, Any]]:
-    return [{**f, "issue": "#625" if t.name == PLANNING else "#571"}
-            for f in _hits(t, BY_HAND, keep=lambda s, m: not _negated(s, m) and not _owners(s, m))]
+    out = _hits(t, BY_HAND, keep=lambda s, m: not _negated(s, m) and not _owners(s, m))
+    # A Studio act claimed as an intent and done through the run's browser is a browser write
+    # (ADR-683): pins, hearts, home sections, upload defaults. Reading Studio claims nothing.
+    for s in t.steps:
+        text = s.text()
+        if re.search(r"mcp__playwright", text) and any(not _negated(text, m) for m in
+                                                     re.finditer(r"\bintent\.py\s+(?:claim|key)\b", text)):
+            out.append({"where": s.label(), "text": "claims an intent for a Studio act done in the run's browser"})
+    return [{**f, "issue": "#625" if t.name == PLANNING else "#571"} for f in out]
 
 
 def _owners(text: str, m: re.Match[str]) -> bool:
@@ -505,7 +515,8 @@ def r_channel_card(t: Template, _: list[Template]) -> list[dict[str, Any]]:
                                                      "PUBLICATION_CHANNEL_CHANGE_ALREADY_OPEN"})
         if re.search(r"\bwatermark\b", text, re.I) and not re.search(r"--watermark-(?:run-id|unset)\b", text):
             out.append({"where": s.label(), "text": "names a watermark but does not propose it (--watermark-run-id)"})
-        if re.search(r"\bplaylists?\b", text, re.I) and "--playlists-file" not in text:
+        # Only Planning proposes playlists (playlist-owner); elsewhere a mention is no proposal.
+        if t.name == PLANNING and re.search(r"\bplaylists?\b", text, re.I) and "--playlists-file" not in text:
             out.append({"where": s.label(), "text": "names playlists but does not propose them (--playlists-file)"})
     # Onboarding's old guard read Planning's intents, which Planning no longer writes (it fails open).
     out += _hits(t, [re.compile(r"\bclaim:(?:settings|metadata|branding):")])
@@ -518,6 +529,44 @@ def r_census(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     out = _hits(t, [re.compile(r"\bmap-posts\b")], keep=lambda s, m: not _negated(s, m))
     if not any(t.is_(i) for i in RELEASE_WRITERS):
         out += _hits(t, [re.compile(r"\brecord-publication\b")], keep=lambda s, m: not _negated(s, m))
+    return out
+
+
+# The owner's decision of 2026-12-24: the channel's playlists have one owner, Planning, which creates
+# and renames them through its channel card from the channel's own numbers and measured terms, each
+# with its reason; every other recipe places its videos into the playlists that exist.
+PLAYLIST_WRITE = [re.compile(r"--playlists-file\b"), re.compile(r"\bapply_channel\.py\s+playlist\b"),
+                  re.compile(r"\"kind\":\s*\"(?:create|rename)\"")]
+
+
+def r_playlist_owner(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if t.name != PLANNING:
+        return _hits(t, PLAYLIST_WRITE, keep=lambda s, m: not _negated(s, m))
+    text = t.all_text()
+    need = {"--playlists-file": r"--playlists-file\b", "data_api.py playlists --mine": r"\bplaylists\s+--mine\b",
+            "list-publication-stats": r"\blist-publication-stats\b", "a reason per playlist": r"\breasons?\b[^.]{0,80}playlist|playlists?-reasons"}
+    return [{"where": "template", "text": f"Planning owns the playlists but its text lacks {what}"}
+            for what, pat in need.items() if not re.search(pat, text)]
+
+
+# #732 (owner, 2026-12-24): a release goes out on Instagram and Facebook too. A release writer's step
+# that proposes vertical cuts proposes them to the project's Meta destinations in the same set, with
+# the caption rule, and says what it does when the project has none.
+VERTICAL = re.compile(r"\b(?:short-9x16|preview-9x16|story-a|story-b)\b")
+
+
+def r_meta(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if not any(t.is_(i) for i in RELEASE_WRITERS):
+        return []
+    out = []
+    for s in _enqueuing(t):
+        text = s.text()
+        if not VERTICAL.search(text):
+            continue
+        need = {"Instagram": r"\bInstagram\b", "Facebook": r"\bFacebook\b", "metadata.caption": r"\bcaption\b",
+                "a project without Meta destinations": r"\bno (?:Instagram|Facebook|Meta)\b[^.;]{0,30}\bdestinations?\b"}
+        out += [{"where": s.label(), "text": f"proposes vertical cuts without {what}"}
+                for what, pat in need.items() if not re.search(pat, text)]
     return out
 
 
@@ -653,6 +702,12 @@ RULES = [
     Rule("no-census", ["#591"],
          "no run maps or records posts from a listing; only the owner's links in a release's run (ADR-1099)",
          r_census),
+    Rule("meta-reels", ["#732"],
+         "a release's vertical cuts are proposed as Instagram and Facebook Reels in the same set, with their captions",
+         r_meta),
+    Rule("playlist-owner", ["#726"],
+         "Planning alone creates or renames playlists, from the channel's numbers with a reason each; others only place videos",
+         r_playlist_owner),
     Rule("stats-readers", ["#614"], "Planning, Recon, Analytics and Channel Audit read list-publication-stats",
          r_stats),
     Rule("recon-velocity", ["#614"], "Recon takes its watch: videos' numbers and writes their velocity itself",
