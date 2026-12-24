@@ -47,7 +47,8 @@ GOOD_PROPOSE = [
     "1 Read MUSIC_AI_GENERATED; missing: ask the owner once and save it with ai-integration "
     "update-project-credentials --kind config",
     "2 Propose with ai-integration enqueue-publications --set-key <its own set> --items-file items.json, "
-    "each item's metadata naming the channel's playlists it joins (metadata.playlists)",
+    "each item's metadata naming the channel's playlists it joins (metadata.playlists); on "
+    "PUBLICATION_TITLE_DUPLICATES_PUBLIC_POST recompose the title once, on PUBLICATION_FILE_ALREADY_POSTED stop",
     "3 The proposal is this step's last act: say in one line how many items were proposed and that they "
     "wait for the owner in Publishing",
 ]
@@ -196,6 +197,67 @@ class Titles(unittest.TestCase):
         t = template("Create Music Release", [{"subtasks": GOOD_PROPOSE}], reads=[MIX, REFRESH], tid=CMR,
                      design=TITLES + " A second version is titled <Song> (Official Music Video) v2.")
         self.assertIn("title-template", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+
+class Probes(unittest.TestCase):
+    """Texts an independent review wrote to slip past the first rules: each must be red, and the
+    owner's own wording of the rules must stay green."""
+
+    def hit(self, t: dict) -> set[str]:
+        return rules_hit(recipe_audit.audit(recipe_audit.normalize([t])))
+
+    def cmr(self, subtasks: list[str], design: str = TITLES) -> dict:
+        return template("Create Music Release", [{"subtasks": subtasks}], design=design, reads=[MIX, REFRESH],
+                        tid=CMR)
+
+    def test_an_old_form_beside_the_new_ones_is_red(self):
+        for old in ("Use `[Artist] — [Song Title] (Official Music Video) [SubGenre]`.",
+                    "A story Short is `[Song Title] (Story) [SubGenre]`."):
+            with self.subTest(old):
+                self.assertIn("title-template", self.hit(self.cmr(GOOD_PROPOSE, TITLES + " " + old)))
+
+    def test_the_owners_never_v2_is_green(self):
+        self.assertNotIn("title-template", self.hit(self.cmr(
+            GOOD_PROPOSE, TITLES + ' A new version names what differs, never "v2".')))
+
+    def test_playlists_mentioned_but_not_chosen_or_created_are_red(self):
+        for sub in ("2 Propose with ai-integration enqueue-publications --items-file items.json; never name playlists",
+                    "2 Propose with ai-integration enqueue-publications --items-file items.json, metadata.playlists "
+                    "chosen; when none fits, create a playlist for the song"):
+            with self.subTest(sub):
+                self.assertIn("playlists-in-metadata", self.hit(self.cmr([GOOD_PROPOSE[0], sub, GOOD_PROPOSE[2]])))
+
+    def test_never_creating_a_playlist_is_green(self):
+        sub = GOOD_PROPOSE[1] + "; never create one"
+        self.assertNotIn("playlists-in-metadata", self.hit(self.cmr([GOOD_PROPOSE[0], sub, GOOD_PROPOSE[2]])))
+
+    def test_a_confirmation_asked_in_a_message_is_an_approval(self):
+        sub = "1a send-message asking the owner to confirm the times and the titles, and wait for his reply"
+        self.assertIn("approval-around-proposal", self.hit(self.cmr([sub, *GOOD_PROPOSE])))
+
+    def test_saying_the_chat_approves_nothing_is_green(self):
+        sub = GOOD_PROPOSE[2] + " (never asking him to approve the texts in the chat)"
+        self.assertNotIn("approval-around-proposal", self.hit(self.cmr([*GOOD_PROPOSE[:2], sub])))
+
+    def test_a_last_act_that_is_denied_or_comes_before_the_proposal_is_red(self):
+        for subs in ([GOOD_PROPOSE[0], GOOD_PROPOSE[1], "3 The proposal is not the last act; after it ask again"],
+                     ["0 The proposal will be the last act", GOOD_PROPOSE[0], GOOD_PROPOSE[1]],
+                     [*GOOD_PROPOSE, "4 Then send the owner Approve and Change buttons"]):
+            with self.subTest(subs[-1]):
+                self.assertIn("proposal-last-act", self.hit(self.cmr(subs)))
+
+
+class TitleGuard(unittest.TestCase):
+    """ADR-1094: a proposal the queue refuses for its title or its file is acted on by name."""
+
+    def test_a_proposing_step_that_names_neither_refusal_is_red(self):
+        t = template("Create Music Release Mix", [{"subtasks": [
+            GOOD_PROPOSE[0], "2 Propose with ai-integration enqueue-publications --items-file items.json "
+            "(metadata.playlists); report a refusal as it came", GOOD_PROPOSE[2]]}], reads=[CMR, REFRESH], tid=MIX)
+        res = recipe_audit.audit(recipe_audit.normalize([t]))
+        self.assertEqual(len([f for f in res["findings"] if f["rule"] == "title-guard-refusals"]), 2)
+        ok = template("Create Music Release Mix", [{"subtasks": GOOD_PROPOSE}], reads=[CMR, REFRESH], tid=MIX)
+        self.assertNotIn("title-guard-refusals", rules_hit(recipe_audit.audit(recipe_audit.normalize([ok]))))
 
 
 class Readers(unittest.TestCase):

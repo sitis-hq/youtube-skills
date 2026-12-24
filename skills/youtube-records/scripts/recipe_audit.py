@@ -212,7 +212,17 @@ def r_origin(t: Template, _: list[Template]) -> list[dict[str, Any]]:
 
 
 ENQUEUE = re.compile(r"\benqueue-publications\b")
-ASKS = re.compile(r"await-reply|\b[Bb]uttons?\b|\b[Ww]ait(?:s|ing)? up to\b|\bApprove\b")
+NEGATED = re.compile(r"\b(?:never|not|no|nor|without|nothing)\b[^.;]{0,40}$", re.I)
+
+
+def _negated(text: str, m: re.Match[str]) -> bool:
+    """The match sits in a prohibition ("never asking him to approve", "never \"v2\"")."""
+    return bool(NEGATED.search(text[max(0, m.start() - 60):m.start()]))
+
+
+ASKS = re.compile(r"await-reply|\b[Bb]uttons?\b|\b[Ww]ait(?:s|ing)? (?:up to|for (?:his|the owner's|a) "
+                  r"(?:reply|answer|approval|word))\b|\b[Aa]pprov(?:e|al)\b[^.;]{0,30}\bin the chat\b|\bApprove\b|"
+                  r"\b[Cc]onfirm(?:s|ed)?\b[^.;]{0,30}\b(?:times?|texts?|metadata|titles?|thumbnails?)\b")
 # A question that is no approval: the owner's links (ADR-897), the release's own date (ADR-692) and a
 # project setting asked once and saved.
 MAY_ASK = re.compile(r"update-project-credentials|--set date=|links\.offer|\bscan links\b")
@@ -222,31 +232,52 @@ def _proposing(t: Template) -> list[Step]:
     return [s for s in t.steps if ENQUEUE.search(s.text())]
 
 
+def _asks(sub: str) -> bool:
+    """The subtask asks the owner or waits for him, and not for one of the questions that are no approval."""
+    return any(not _negated(sub, m) for m in ASKS.finditer(sub)) and not MAY_ASK.search(sub)
+
+
 def r_approval(t: Template, _: list[Template]) -> list[dict[str, Any]]:
-    out = []
-    for s in _proposing(t):
-        for i, sub in enumerate(s.subtasks):
-            if ENQUEUE.search(sub) and not ASKS.search(sub):
-                continue
-            if ASKS.search(sub) and not MAY_ASK.search(sub):
-                out.append({"where": f"{s.label()} subtask {i + 1}", "text": " ".join(sub.split())[:240]})
-    return out
+    # Only the proposing steps' subtasks are read: the design's prose is one text for every step, and an
+    # approval there may belong to a step that proposes nothing (covers, scenes).
+    return [{"where": f"{s.label()} subtask {i + 1}", "text": " ".join(sub.split())[:240]}
+            for s in _proposing(t) for i, sub in enumerate(s.subtasks) if _asks(sub)]
+
+
+LAST_ACT = re.compile(r"\blast act\b")
 
 
 def r_last_act(t: Template, _: list[Template]) -> list[dict[str, Any]]:
-    return [{"where": s.label(), "text": "a proposing step does not say the proposal is its last act"}
-            for s in _proposing(t) if not re.search(r"\blast act\b", s.text())]
+    out = []
+    for s in _proposing(t):
+        first = next((i for i, sub in enumerate(s.subtasks) if ENQUEUE.search(sub)), None)
+        said = [i for i, sub in enumerate(s.subtasks)
+                if any(not _negated(sub, m) for m in LAST_ACT.finditer(sub))]
+        if first is None or not [i for i in said if i >= first]:
+            out.append({"where": s.label(), "text": "no subtask at or after the proposal says it is the step's last act"})
+            continue
+        out += [{"where": f"{s.label()} subtask {i + 1}", "text": "asks or waits after the proposal: "
+                 + " ".join(sub.split())[:200]} for i, sub in enumerate(s.subtasks) if i > first and _asks(sub)]
+    return out
+
+
+PLAYLIST_CREATE = re.compile(r"\b(?:create|add|make)s?\s+(?:a\s+|the\s+|new\s+)*playlists?\b|\bplaylists?\.insert\b", re.I)
+# "never name playlists" is a prohibition the rule must still see: it is the one negation that is wrong.
+PLAYLIST_NONE = re.compile(r"\b(?:never|do not|don't)\s+name\s+(?:any\s+)?playlists?\b", re.I)
 
 
 def r_playlists(t: Template, _: list[Template]) -> list[dict[str, Any]]:
-    return [{"where": s.label(), "text": "a proposing step names no playlists in its items' metadata"}
-            for s in _proposing(t) if not re.search(r"\bplaylists\b", s.text())]
+    out = [{"where": s.label(), "text": "a proposing step does not choose its items' metadata.playlists"}
+           for s in _proposing(t) if not re.search(r"\bmetadata\.playlists\b", s.text())]
+    units = [(f"{s.label()} subtask {i + 1}", sub) for s in _proposing(t) for i, sub in enumerate(s.subtasks)]
+    out += _hits(t, [PLAYLIST_CREATE], keep=lambda s, m: not _negated(s, m), units=units)
+    return out + _hits(t, [PLAYLIST_NONE], units=units)
 
 
 # The old forms: a title built from the artist, the song, a format label and the subgenre. A bare
 # "(Story)" is not matched: older Shorts on the channel still carry it, and a step may look for it.
-OLD_TITLES = [re.compile(r"\[Artist\]\s*[–-]\s*\[Song Title\]"), re.compile(r"\bArtist\s*[–-]\s*Song\s*\("),
-              re.compile(r"artist-song-format-subgenre"), re.compile(r"\bv2\b")]
+OLD_TITLES = [re.compile(r"\[Artist\]\s*[—–-]"), re.compile(r"\bArtist\s*[—–-]\s*(?:\[?Song)"),
+              re.compile(r"\[SubGenre\]"), re.compile(r"artist-song-format-subgenre"), re.compile(r"\bv2\b")]
 # The template's forms, in either notation a recipe writes a placeholder in (<Song> or [Song Title]).
 NEW_TITLES = {"(Official Music Video)": re.compile(r"\(Official Music Video\)"),
               "(Official Lyric Video)": re.compile(r"\(Official Lyric Video\)"),
@@ -257,11 +288,25 @@ NEW_TITLES = {"(Official Music Video)": re.compile(r"\(Official Music Video\)"),
 def r_titles(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     if not (any(t.is_(i) for i in RELEASE_WRITERS) and _proposing(t)):
         return []
-    out = _hits(t, OLD_TITLES)
+    # "never \"v2\"" states the owner's rule; any other v2 or old form is a title still made the old way.
+    out = _hits(t, OLD_TITLES, keep=lambda s, m: not _negated(s, m))
     text = t.all_text()
     out += [{"where": "template", "text": f"the title template does not state {form}"}
             for form, pat in NEW_TITLES.items() if not pat.search(text)]
     return out
+
+
+# ADR-1094: the queue refuses a title equal to a public post's, one that says nothing beyond the song,
+# one over 100 characters, and a file already sent. A proposing step that does not name the two it
+# must act on differently (recompose; stop) reports them "as they came" and leaves the owner to guess.
+GUARD_CODES = ("PUBLICATION_TITLE_DUPLICATES_PUBLIC_POST", "PUBLICATION_FILE_ALREADY_POSTED")
+
+
+def r_title_guard(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if not any(t.is_(i) for i in RELEASE_WRITERS | {MIX_ID}):
+        return []
+    return [{"where": s.label(), "text": f"a proposing step does not say what it does on {code}"}
+            for s in _proposing(t) for code in GUARD_CODES if code not in s.text()]
 
 
 PUBLISH_QUERY = [re.compile(r"--key-prefix[ =]+[`\"']?publish:(?!distrokid)"),
@@ -371,6 +416,8 @@ RULES = [
     Rule("title-template", ["#590"],
          "a release's titles: <Song> (Official Music Video|Official Lyric Video|Visualizer), Shorts <Song> — <angle>",
          r_titles),
+    Rule("title-guard-refusals", ["#727"], "a proposing step acts on the queue's title and file refusals (ADR-1094)",
+         r_title_guard),
     Rule("publish-records", ["#590"], "no step queries or writes a publish: record", r_publish),
     Rule("readers-declare-set-writers", ["#590"],
          "a reader of what went out declares every set writer (ADR-109)", r_readers),
