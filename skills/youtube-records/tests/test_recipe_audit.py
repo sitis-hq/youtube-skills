@@ -311,6 +311,13 @@ class Probes(unittest.TestCase):
         sub = "1a send-message asking the owner to confirm the times and the titles, and wait for his reply"
         self.assertIn("approval-around-proposal", self.hit(self.cmr([sub, *GOOD_PROPOSE])))
 
+    def test_the_distributors_entry_question_is_no_approval(self):
+        sub = ("6.00a cmr.py scan begin; cmr.py scan distrokid; questions (a distributor entry) go to the owner as "
+               "buttons and are awaited with cmr.py await --per-subject")
+        self.assertNotIn("approval-around-proposal", self.hit(self.cmr([sub, *GOOD_PROPOSE])))
+        self.assertIn("approval-around-proposal", self.hit(self.cmr([sub.replace("cmr.py scan distrokid; ", ""),
+                                                                     *GOOD_PROPOSE])))
+
     def test_saying_the_chat_approves_nothing_is_green(self):
         sub = GOOD_PROPOSE[2] + " (never asking him to approve the texts in the chat)"
         self.assertNotIn("approval-around-proposal", self.hit(self.cmr([*GOOD_PROPOSE[:2], sub])))
@@ -581,6 +588,63 @@ class PlaylistOwner(unittest.TestCase):
         bare = template("YouTube Planning", [{"subtasks": ["propose-channel-change --description-file d.txt"]}])
         self.assertIn("playlist-owner", rules_hit(recipe_audit.audit(recipe_audit.normalize([bare]))))
 
+
+class ChannelScan(unittest.TestCase):
+    """The owner's decision of 2026-12-24: a release's posts come from the queue and his links, never from
+    a match of the channel's uploads."""
+
+    def test_the_old_scan_of_the_channel_is_red(self):
+        for sub in ("youtube-data: scripts/data_api.py uploads --mine --max 5000 --with-stats into a file",
+                    "cmr.py scan youtube --profile-template-id <id> --publications-file p.json",
+                    "cmr.py scan publications --uploads-file u.json",
+                    "name the part's lookalikes in the step's summary",
+                    "the offer lists the nearby_unmatched uploads",
+                    "youtube-records: scripts/records.py match-uploads --title <t>"):
+            for name, tid in (("Create Music Release", CMR), ("Create Music Release Mix", MIX)):
+                with self.subTest(sub=sub, name=name):
+                    t = template(name, [{"subtasks": [sub]}], tid=tid)
+                    self.assertIn("no-channel-scan", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_the_queue_and_the_owners_links_are_green(self):
+        t = template("Create Music Release", [{"subtasks": [
+            "save the unfiltered ai-integration list-publications answer and run cmr.py scan publications "
+            "--publications-file p.json; an old release's posts only from cmr.py scan links; never uploads --mine, "
+            "never cmr.py scan youtube"]}], tid=CMR)
+        self.assertNotIn("no-channel-scan", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_the_uploads_list_outside_the_set_writers_is_green(self):
+        t = template("YouTube Channel Audit", [{"subtasks": [
+            "youtube-data: scripts/data_api.py uploads --mine --max 500 into a file, the channel's own shape"]}])
+        self.assertNotIn("no-channel-scan", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+        bad = template("YouTube Channel Audit", [{"subtasks": ["records.py match-uploads --title <t>"]}])
+        self.assertIn("no-channel-scan", rules_hit(recipe_audit.audit(recipe_audit.normalize([bad]))))
+
+class OldPostsLinks(unittest.TestCase):
+    """The owner's decision of 2026-12-24: the release's run asks for the old posts' links, never relying on
+    him to remember them."""
+
+    ASK = ("3.0a1 When the release is not new, before anything of it is composed or proposed, ask the owner in "
+           "this step's chat for the link of every post of it already out on YouTube, Instagram and Facebook; "
+           "record them with cmr.py scan links and each entry as ai-integration record-publication, then go on")
+
+    def test_a_release_without_the_question_is_red(self):
+        for sub in ("record each link the owner happens to post with cmr.py scan links and record-publication",
+                    "ask for the YouTube links before composing; cmr.py scan links; record-publication"):
+            with self.subTest(sub=sub):
+                t = template("Create Music Release", [{"subtasks": [sub]}], tid=CMR)
+                self.assertIn("old-posts-links", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_the_question_in_a_subtask_is_green(self):
+        t = template("Create Music Release", [{"subtasks": [self.ASK]}], tid=CMR)
+        self.assertNotIn("old-posts-links", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_the_question_only_in_the_design_is_red(self):
+        t = template("Create Music Release", [{"subtasks": ["3.0 Read the set"]}], design=self.ASK, tid=CMR)
+        self.assertIn("old-posts-links", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_other_recipes_are_not_held_to_it(self):
+        t = template("Create Music Release Mix", [{"subtasks": ["propose the mix"]}], tid=MIX)
+        self.assertNotIn("old-posts-links", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
 
 class Census(unittest.TestCase):
     """ADR-1099: no census; an old post is recorded only from the owner's link in a release's run."""

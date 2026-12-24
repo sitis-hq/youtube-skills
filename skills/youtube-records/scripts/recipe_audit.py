@@ -234,9 +234,10 @@ def _negated(text: str, m: re.Match[str]) -> bool:
 ASKS = re.compile(r"await-reply|\b[Bb]uttons?\b|\b[Ww]ait(?:s|ing)? (?:up to|for (?:his|the owner's|a) "
                   r"(?:reply|answer|approval|word))\b|\b[Aa]pprov(?:e|al)\b[^.;]{0,30}\bin the chat\b|\bApprove\b|"
                   r"\b[Cc]onfirm(?:s|ed)?\b[^.;]{0,30}\b(?:times?|texts?|metadata|titles?|thumbnails?)\b")
-# A question that is no approval: the owner's links (ADR-897), the release's own date (ADR-692) and a
-# project setting asked once and saved.
-MAY_ASK = re.compile(r"update-project-credentials|--set date=|links\.offer|\bscan links\b")
+# A question that is no approval: the owner's links (ADR-897), the release's own date (ADR-692), a
+# project setting asked once and saved, and the distributor's read asking which entry is the song (the
+# scan's own question; once the links left the scan subtask, it stood there alone).
+MAY_ASK = re.compile(r"update-project-credentials|--set date=|links\.offer|\bscan links\b|\bscan distrokid\b")
 
 
 def _enqueuing(t: Template) -> list[Step]:
@@ -539,6 +540,42 @@ def r_census(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     return out
 
 
+# The owner's decision of 2026-12-24: a release's posts are never found on the channel. A new release's
+# are the queue's (list-publications; the worker records each post's platform id), an old release's are
+# only the owner's links in the release's run (ADR-897, ADR-1099). Matching the channel's uploads to a
+# release guessed the song from a title and a length, and a guess is what no record may rest on.
+CHANNEL_MATCH = [re.compile(r"\bcmr\.py\s+scan\s+youtube\b"), re.compile(r"\bmatch-uploads\b"),
+                 re.compile(r"\bnearby_unmatched\b"), re.compile(r"\blookalikes?\b")]
+# The uploads list itself is a set writer's matter only: Channel Audit and Recon read it for the
+# channel's own shape, not for a release's posts.
+UPLOADS_LIST = [re.compile(r"\buploads\s+--mine\b"), re.compile(r"--uploads-file\b")]
+
+
+def r_channel_scan(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    out = _hits(t, CHANNEL_MATCH, keep=lambda s, m: not _negated(s, m))
+    if any(t.is_(i) for i in SET_WRITERS):
+        out += _hits(t, UPLOADS_LIST, keep=lambda s, m: not _negated(s, m))
+    return out
+
+# The owner's decision of 2026-12-24: a release's run asks for its old posts' links itself. With no
+# channel read, a post made before the queue is known only from his link, and a run that waits for him
+# to remember gives none: so a release writer holds one numbered subtask that, for a release that is
+# not new, asks for the link of every post already out on each platform and records it before anything
+# is composed or proposed.
+LINKS_ASKED = [re.compile(r"\blinks?\b", re.I), re.compile(r"\bInstagram\b"), re.compile(r"\bFacebook\b"),
+               re.compile(r"\bscan links\b"), re.compile(r"\brecord-publication\b"),
+               re.compile(r"\b[Aa]sks?\b"), re.compile(r"\bbefore\b[^.;]{0,40}\b(?:compos|propos)", re.I)]
+
+
+def r_old_links(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if not t.is_(CMR_ID):
+        return []
+    if any(all(p.search(sub) for p in LINKS_ASKED) for s in t.steps for sub in s.subtasks):
+        return []
+    return [{"where": "steps", "text": "no subtask asks the owner, for a release that is not new, for the links of "
+             "its posts already out on YouTube, Instagram and Facebook and records them (scan links, "
+             "record-publication) before anything is composed or proposed"}]
+
 # The owner's decision of 2026-12-24: the channel's playlists have one owner, Planning, which creates
 # and renames them through its channel card from the channel's own numbers and measured terms, each
 # with its reason; every other recipe places its videos into the playlists that exist.
@@ -748,6 +785,12 @@ RULES = [
     Rule("no-census", ["#591"],
          "no run maps or records posts from a listing; only the owner's links in a release's run (ADR-1099)",
          r_census),
+    Rule("no-channel-scan", ["#591", "#590"],
+         "a release's posts come from the queue and the owner's links, never from matching the channel's uploads "
+         "(the owner's decision of 2026-12-24, ADR-897, ADR-1099)", r_channel_scan),
+    Rule("old-posts-links", ["#591", "#590"],
+         "a release's run asks for its old posts' links itself, on every platform, and records them before "
+         "composing or proposing (the owner's decision of 2026-12-24, ADR-897)", r_old_links),
     Rule("ai-use", ["#734"],
          "each proposed item states metadata.generativeAi; containsSyntheticMedia and DistroKid's Gen AI are derived "
          "(ai-disclosure), never set; a release acts on PUBLICATION_SOUND_FACT_DIFFERS (ADR-1103)",
