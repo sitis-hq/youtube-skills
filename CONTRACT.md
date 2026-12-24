@@ -161,6 +161,13 @@ terms forbid it (ADR-683). A run may still read Studio through its browser sessi
 - A video a publication holds changes only through publishing: a change made around it would be
   read back as a defect (ADR-684, point 13), and today a run's only proposal on such a video is a
   visibility change the owner asked for (rule 19).
+- **A run's YouTube token reads only** once ADR-864's gate opens. From then on no step writes the
+  channel with it: a published video's title, description, tags and thumbnail are proposed with
+  `propose-publication-operation` (ADR-891), the channel's description, keywords, banner, watermark
+  and playlists with `propose-channel-change` (ADR-951, ADR-1090), and what has no API (the avatar,
+  Studio's thumbnail tests) is named for the owner, who does it in Studio. A step written for that
+  day writes nothing with the run's token already; `records.py audit-recipe` names each one that
+  still does.
 
 ### 8. Studio steps check the session first
 
@@ -451,6 +458,23 @@ schedules, re-times, unlists or deletes a video itself, and none writes a record
   - Texts go out as written: the worker writes no address into a text, so a description carries no
     placeholder. Which item must be on the platform before another goes is a `link` (`needs`:
     `handed_off` or `public`), not a text.
+  - Titles of a release's own videos (the owner's template, 2026-12-24): a long video is
+    "<Song> (Official Music Video)", "<Song> (Official Lyric Video)" or "<Song> (Visualizer)", by
+    what it shows; a new version of the same type names what differs inside the bracket
+    ("<Song> (Official Lyric Video – Live Session)"), never a number. A Short is
+    "<Song> — <the angle of this cut>", the song within its first 40 characters, each Short of a song
+    with its own angle. The subgenre is the item's first tag, never in the title (youtube-strategy
+    `channel-types.md`, "When a music-artist mix is possible"). On Instagram and Facebook the
+    caption's first line is the angle, then the song's title, with 3 to 5 hashtags; the same file is
+    never proposed twice to one Instagram account.
+  - `metadata.playlists` names the channel's own playlists a YouTube video joins, by id and title,
+    read with youtube-data `data_api.py playlists --mine`; none that fits is `[]`. A run never
+    creates one while proposing: a new playlist is a channel change (ADR-1090).
+- **The proposal is the step's last act.** Nothing in the chat waits for the owner before or after
+  it: he approves in Publishing (rule 9). The questions a proposing step may still ask are the
+  owner's links to an old release's posts (ADR-897), the release's own date while it is held
+  (ADR-692) and a project setting that is missing, asked once and saved. After the proposal the step
+  says in one line how many items it proposed and that they wait for him in Publishing.
 - **Again.** Only an item `fromThisStep` is the step's to replace or withdraw. One still `proposed`
   or `changes_requested` is replaced by proposing it again (the same content changes nothing), or
   withdrawn with `cancel-publications`. One the owner rejected, or cancelled himself (`cancelReason`
