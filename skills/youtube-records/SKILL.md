@@ -28,6 +28,7 @@ Call the script by its path from this skill's base directory.
 | Build the key of a record to look up | `python3 <base>/scripts/records.py key <kind> --field value` — only the key's fields |
 | Check a record read back from another recipe | `python3 <base>/scripts/records.py validate --key <key> --data '<json>'` |
 | Read what went out: each publication as where it is | `python3 <base>/scripts/records.py publications --file <saved list-publications answer>` |
+| Check recipes' text against the contract (each finding names its rule and board issue; exit 1 when one is broken) | `python3 <base>/scripts/records.py audit-recipe <export.jsonl or a revision's JSON> [--issue 590]` |
 | The release moment, for the anchor row | `python3 <base>/scripts/records.py anchor --date D --time HH:MM --timezone <profile's>` |
 
 `write` takes this run's ids from the `Process id` and `Spec id` lines of `current-task.md`, or from

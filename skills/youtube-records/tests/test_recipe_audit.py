@@ -1,0 +1,309 @@
+"""`records.py audit-recipe`: the contract checked against a recipe's text, before and after a revision.
+
+Why these tests. The recipes live only in the box's database, so a revision is drafted as files and
+checked as files: the export of the current revisions must turn red where an issue is still open,
+and the draft must turn green for the rules it covers. Each test holds one rule on a template small
+enough to read: what the old text did (red) and what the revised text does (green). A rule that
+stays green on the old text, or red on the new, would let a revision ship that still uploads with
+the run's token, still reads a retired record, or still asks the owner before a proposal.
+"""
+
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import recipe_audit  # noqa: E402
+import records  # noqa: E402
+
+CMR = recipe_audit.CMR_ID
+MIX = recipe_audit.MIX_ID
+REFRESH = recipe_audit.REFRESH_ID
+
+
+def template(name: str, steps: list[dict] | None = None, design: str = "", requirements: str = "",
+             reads: list[str] | None = None, tid: str = "99999999-9999-4999-8999-999999999999") -> dict:
+    """One template as the box export writes it: the row, its steps in order, its reads."""
+    names = {CMR: "Create Music Release", MIX: "Create Music Release Mix", REFRESH: "Refresh Music Release"}
+    return {
+        "template": {"id": tid, "name": name, "description": "", "design_md": design,
+                     "requirements_md": requirements, "current_revision_id": "rev-1"},
+        "tasks": [{"id": f"t{i}", "name": s.get("name", f"Step {i}"), "order_index": i,
+                   "description": s.get("description", ""), "subtasks": s.get("subtasks", []),
+                   "validator_rubric": s.get("rubric", "")} for i, s in enumerate(steps or [])],
+        "reads": [{"producer_spec_template_id": r, "producer_name": names.get(r, r)} for r in (reads or [])],
+    }
+
+
+def rules_hit(result: dict) -> set[str]:
+    return {f["rule"] for f in result["findings"]}
+
+
+GOOD_PROPOSE = [
+    "1 Read MUSIC_AI_GENERATED; missing: ask the owner once and save it with ai-integration "
+    "update-project-credentials --kind config",
+    "2 Propose with ai-integration enqueue-publications --set-key <its own set> --items-file items.json, "
+    "each item's metadata naming the channel's playlists it joins (metadata.playlists)",
+    "3 The proposal is this step's last act: say in one line how many items were proposed and that they "
+    "wait for the owner in Publishing",
+]
+TITLES = ("Long videos: <Song> (Official Music Video), <Song> (Official Lyric Video) or <Song> (Visualizer). "
+          "Shorts: <Song> — <the angle of this cut>.")
+
+
+class Loading(unittest.TestCase):
+    def test_export_lines_revision_content_and_a_verb_answer_read_alike(self):
+        row = template("Create Music Release", [{"name": "A", "subtasks": ["x"]}], tid=CMR)
+        content = {"name": "Create Music Release", "description": None, "requirementsMd": "r",
+                   "designMd": "d", "reads": [{"producerSpecTemplateId": MIX}],
+                   "taskTemplates": [{"id": "t0", "name": "A", "orderIndex": 0, "description": None,
+                                      "subtasks": ["x"], "validatorRubric": None}]}
+        with tempfile.TemporaryDirectory() as d:
+            jl = Path(d) / "export.jsonl"
+            jl.write_text(json.dumps(row) + "\n" + json.dumps(row) + "\n")
+            rv = Path(d) / "rev.json"
+            rv.write_text(json.dumps({"success": True, "data": {"id": "rev-9", "specTemplateId": CMR,
+                                                                 "content": content}}))
+            got = recipe_audit.load([str(jl), str(rv)])
+        self.assertEqual([t.name for t in got], ["Create Music Release"] * 3)
+        self.assertEqual(got[2].steps[0].subtasks, ["x"])
+        self.assertEqual(got[2].read_ids, {MIX})
+        self.assertEqual(got[2].id, CMR)
+
+    def test_a_file_that_is_no_template_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "x.json"
+            p.write_text(json.dumps({"hello": 1}))
+            with self.assertRaises(recipe_audit.Unreadable):
+                recipe_audit.load([str(p)])
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = records.main(["audit-recipe", str(p)])
+        self.assertEqual(code, 2)
+        self.assertFalse(json.loads(buf.getvalue())["ok"])
+
+
+class RunToken(unittest.TestCase):
+    """#590, #571, #625: no step uploads or writes YouTube with the run's own token."""
+
+    def test_an_upload_script_and_an_upload_intent_are_red(self):
+        t = template("Create Music Release", [{"subtasks": [
+            "Upload with youtube-studio: scripts/upload_video.py --file v.mp4",
+            "Claim it with intent.py key upload --video v"]}])
+        res = recipe_audit.audit(recipe_audit.normalize([t]))
+        self.assertIn("run-token-upload", rules_hit(res))
+        self.assertEqual(sum(f["rule"] == "run-token-upload" for f in res["findings"]), 2)
+
+    def test_apply_scripts_are_red_unless_they_only_diff(self):
+        red = template("YouTube Planning", [{"subtasks": [
+            "Apply with youtube-metadata: scripts/apply_video.py metadata --desired d.json",
+            "Set the banner with apply_channel.py banner --image b.png"]}])
+        green = template("YouTube Planning", [{"subtasks": [
+            "Diff only: youtube-metadata: scripts/apply_video.py metadata --desired d.json --dry-run"]}])
+        self.assertEqual(sum(f["rule"] == "run-token-write" for f in recipe_audit.audit(
+            recipe_audit.normalize([red]))["findings"]), 2)
+        self.assertNotIn("run-token-write", rules_hit(recipe_audit.audit(recipe_audit.normalize([green]))))
+
+    def test_a_comment_reply_is_a_write(self):
+        t = template("YouTube Community", [{"subtasks": ["Answer with comments.py reply --comment-id c"]}])
+        self.assertIn("run-token-write", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_the_issue_named_is_the_templates_own(self):
+        t = template("YouTube Planning", [{"subtasks": ["apply_video.py thumbnail --image x.png"]}])
+        f = [f for f in recipe_audit.audit(recipe_audit.normalize([t]))["findings"]
+             if f["rule"] == "run-token-write"][0]
+        self.assertEqual(f["issue"], "#625")
+
+
+class Origin(unittest.TestCase):
+    """#590, ADR-897: a recorded post is imported; the scan's old record list is gone."""
+
+    def test_origin_scan_and_the_scans_record_list_are_red(self):
+        t = template("Create Music Release", [{"subtasks": [
+            "each publication_records entry run as ai-integration record-publication <entry>"]}],
+            design="It records it with `record-publication --origin scan` once the owner says so.")
+        res = recipe_audit.audit(recipe_audit.normalize([t]))
+        self.assertEqual(sum(f["rule"] == "origin-scan" for f in res["findings"]), 2)
+        self.assertEqual({f["where"] for f in res["findings"] if f["rule"] == "origin-scan"},
+                         {"design.md", "step 1 'Step 0' subtask 1"})
+
+    def test_an_imported_link_is_green(self):
+        t = template("Create Music Release", [{"subtasks": [
+            "record each verified link with record-publication --origin imported --outcome verified"]}])
+        self.assertNotIn("origin-scan", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+
+class Proposing(unittest.TestCase):
+    """#590 and the owner's decision of 2026-12-18: no approval in the chat around a proposal."""
+
+    def test_a_button_before_the_proposal_is_red(self):
+        t = template("Create Music Release Mix", [{"name": "Propose the mix", "subtasks": [
+            "Send the texts with Approve and Change buttons, ai-integration await-reply --timeout 600",
+            *GOOD_PROPOSE]}], reads=[CMR, REFRESH], tid=MIX)
+        res = recipe_audit.audit(recipe_audit.normalize([t]))
+        self.assertEqual([f["where"] for f in res["findings"] if f["rule"] == "approval-around-proposal"],
+                         ["step 1 'Propose the mix' subtask 1"])
+
+    def test_a_wait_after_the_proposal_is_red_too(self):
+        t = template("Create Music Release Mix", [{"subtasks": [
+            *GOOD_PROPOSE, "4 Wait up to 60 minutes for the owner's word"]}], reads=[CMR, REFRESH], tid=MIX)
+        self.assertIn("approval-around-proposal", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_the_links_question_the_release_date_and_a_missing_setting_may_ask(self):
+        t = template("Create Music Release", [{"subtasks": [
+            "0 in a run a person started: cmr.py scan end, cmr.py await --offer <links.offer> --per-subject",
+            "0a a new date moves it with records.py update --key release:<Spec id> --set date=<new>; ask again "
+            "when the date is taken",
+            *GOOD_PROPOSE]}], design=TITLES, reads=[MIX, REFRESH], tid=CMR)
+        self.assertNotIn("approval-around-proposal",
+                         rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_a_proposing_step_says_the_proposal_is_its_last_act_and_names_playlists(self):
+        t = template("Create Music Release Mix", [{"subtasks": [
+            "Propose with ai-integration enqueue-publications --set-key mix:<Spec id> --items-file items.json"]}],
+            reads=[CMR, REFRESH], tid=MIX)
+        self.assertTrue({"proposal-last-act", "playlists-in-metadata"} <= rules_hit(
+            recipe_audit.audit(recipe_audit.normalize([t]))))
+        ok = template("Create Music Release Mix", [{"subtasks": GOOD_PROPOSE}], reads=[CMR, REFRESH], tid=MIX)
+        self.assertEqual(rules_hit(recipe_audit.audit(recipe_audit.normalize([ok]), issues={"#590", "#726"})),
+                         set())
+
+
+class Titles(unittest.TestCase):
+    """The owner's title template (2026-12-24) for a release's own videos."""
+
+    def test_the_old_pattern_is_red_and_the_template_green(self):
+        old = template("Create Music Release", [{"subtasks": GOOD_PROPOSE}], reads=[MIX, REFRESH], tid=CMR,
+                       design="Format: `[Artist] – [Song Title] (Format) [SubGenre]`; preview `(Preview)`.")
+        res = recipe_audit.audit(recipe_audit.normalize([old]))
+        self.assertIn("title-template", rules_hit(res))
+        new = template("Create Music Release", [{"subtasks": GOOD_PROPOSE}], reads=[MIX, REFRESH], tid=CMR,
+                       design=TITLES)
+        self.assertNotIn("title-template", rules_hit(recipe_audit.audit(recipe_audit.normalize([new]))))
+
+    def test_a_version_number_in_a_title_is_red(self):
+        t = template("Create Music Release", [{"subtasks": GOOD_PROPOSE}], reads=[MIX, REFRESH], tid=CMR,
+                     design=TITLES + " A second version is titled <Song> (Official Music Video) v2.")
+        self.assertIn("title-template", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+
+class Readers(unittest.TestCase):
+    """#590, ADR-109: a reader of what went out declares every set writer, and reads no `publish:`."""
+
+    def test_a_reader_missing_a_set_writer_is_red(self):
+        t = template("YouTube Recon", [{"subtasks": ["ai-integration list-publications with no filter"]}],
+                     reads=[CMR, MIX])
+        f = [f for f in recipe_audit.audit(recipe_audit.normalize([t]))["findings"]
+             if f["rule"] == "readers-declare-set-writers"]
+        self.assertEqual(len(f), 1)
+        self.assertIn("Refresh Music Release", f[0]["text"])
+
+    def test_a_set_writer_need_not_declare_itself(self):
+        t = template("Create Music Release", [{"subtasks": ["ai-integration list-publications"]}],
+                     reads=[MIX, REFRESH], tid=CMR)
+        self.assertNotIn("readers-declare-set-writers",
+                         rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_a_publish_query_is_red_and_saying_none_is_read_is_not(self):
+        red = template("YouTube Analytics", [{"subtasks": [
+            "query-template-records --key-prefix publish: for each creation recipe"]}])
+        green = template("YouTube Analytics", [{"subtasks": [
+            "publish: records are never read to decide anything; Create Music Release's "
+            "publish:distrokid:<Spec id> is its own state"]}])
+        self.assertIn("publish-records", rules_hit(recipe_audit.audit(recipe_audit.normalize([red]))))
+        self.assertNotIn("publish-records", rules_hit(recipe_audit.audit(recipe_audit.normalize([green]))))
+
+
+class Statistics(unittest.TestCase):
+    """#614: numbers come from the verbs; Recon alone keeps competitor velocity."""
+
+    def test_reporting_and_own_velocity_and_studio_records_are_red(self):
+        t = template("YouTube Analytics", [{"subtasks": [
+            "Read Daily Data's velocity: and studio: records", "Run youtube-data: scripts/reporting.py reach"]}])
+        self.assertTrue({"reporting-api", "velocity-outside-recon", "studio-records", "retired-templates"}
+                        <= rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_recon_may_write_and_read_its_own_velocity(self):
+        t = template("YouTube Recon", [{"subtasks": [
+            "youtube-metrics: scripts/velocity.py over the watch: videos, then records.py write velocity"]}])
+        self.assertNotIn("velocity-outside-recon", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_a_retired_template_in_the_set_or_a_read_of_it_is_red(self):
+        gone = template("Dry scan (read-only)", tid="01a25ce7-ca2b-72ce-9eab-2951616236fe")
+        reader = template("YouTube Planning", reads=["01a2082c-c4ed-721d-be07-8633bb44a16d"])
+        res = recipe_audit.audit(recipe_audit.normalize([gone, reader]))
+        self.assertEqual(sorted(f["template"] for f in res["findings"] if f["rule"] == "retired-templates"),
+                         ["Dry scan (read-only)", "YouTube Planning"])
+
+
+class Calendar(unittest.TestCase):
+    """#644: the content plan is the calendar's."""
+
+    def test_plan_records_are_red(self):
+        t = template("YouTube Planning", [{"name": "Build the calendar", "subtasks": [
+            "Write the plan records with youtube-records: scripts/records.py write plan"],
+            "rubric": "A plan record exists for each new slot."}])
+        res = recipe_audit.audit(recipe_audit.normalize([t]))
+        self.assertTrue({"plan-records", "calendar-writer"} <= rules_hit(res))
+
+    def test_the_calendar_writer_is_green_on_the_upsert_answers(self):
+        t = template("YouTube Planning", [{"name": "Build the calendar", "subtasks": [
+            "Write the month with ai-integration upsert-content-plan-events --events-file plan.json"],
+            "rubric": "Every slot has an entry, shown by the upsert-content-plan-events answer "
+                      "(created, updated or unchanged)."}])
+        res = recipe_audit.audit(recipe_audit.normalize([t]), issues={"#644"})
+        self.assertNotIn("calendar-writer", rules_hit(res))
+        self.assertNotIn("plan-records", rules_hit(res))
+
+    def test_a_reader_of_the_content_plan_reads_the_calendar(self):
+        t = template("YouTube Recon", [{"subtasks": ["Read Planning's plans"]}])
+        self.assertIn("calendar-readers", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+
+class PlanningProposes(unittest.TestCase):
+    """#625: Planning proposes its changes; it neither applies nor asks."""
+
+    def test_planning_without_the_proposal_verbs_is_red(self):
+        t = template("YouTube Planning", [{"name": "Owner approval", "subtasks": ["await-reply"]}])
+        self.assertIn("planning-proposes", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_planning_that_proposes_without_asking_is_green(self):
+        t = template("YouTube Planning", [{"name": "Propose the changes", "subtasks": [
+            "ai-integration propose-publication-operation --publication-id <id> --title-file t.txt",
+            "ai-integration propose-channel-change --destination-id <id> --description-file d.txt"]}])
+        self.assertNotIn("planning-proposes", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+
+class CommandLine(unittest.TestCase):
+    def run_cli(self, rows: list[dict], *extra: str) -> tuple[int, dict]:
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "export.jsonl"
+            p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = records.main(["audit-recipe", str(p), *extra])
+        return code, json.loads(buf.getvalue())
+
+    def test_red_exits_1_with_each_finding_naming_its_rule_and_issue(self):
+        code, out = self.run_cli([template("YouTube Analytics", [{"subtasks": ["reporting.py reach"]}])])
+        self.assertEqual(code, 1)
+        self.assertTrue(out["red"])
+        f = out["findings"][0]
+        self.assertEqual((f["rule"], f["issue"], f["template"]), ("reporting-api", "#614", "YouTube Analytics"))
+        self.assertEqual(out["rules"]["reporting-api"]["findings"], 1)
+
+    def test_issue_filter_and_green_exit_0(self):
+        code, out = self.run_cli([template("YouTube Analytics", [{"subtasks": ["reporting.py reach"]}])],
+                                 "--issue", "590")
+        self.assertEqual(code, 0)
+        self.assertFalse(out["red"])
+        self.assertTrue(out["rules"])
+        self.assertTrue(all("#590" in r["issues"] for r in out["rules"].values()))
+
+
+if __name__ == "__main__":
+    unittest.main()

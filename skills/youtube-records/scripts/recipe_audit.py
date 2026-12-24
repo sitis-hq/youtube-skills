@@ -1,0 +1,400 @@
+"""The contract checked against the text of the set's recipes: `records.py audit-recipe FILE…`.
+
+A recipe lives only in the box's database, so a revision is drafted as files and checked as files.
+This reads what a template's runs are given (its prose, its steps' descriptions, subtasks and rubrics)
+and its declared reads, and names every place where the text breaks a rule of CONTRACT.md that a
+board issue is closing. It is run three times for a revision: on the export of the current revisions
+(red where the issue is open), on the draft (green for the rules it covers) and on the minted
+revision read back with `get-template-revision` (green).
+
+Input: JSON files, each one template or JSON Lines of them, in any of three shapes:
+- the box export: {"template": {...snake_case row...}, "tasks": [...], "reads": [...]};
+- a revision's content: {"name", "requirementsMd", "designMd", "taskTemplates", "reads"};
+- the answer of `ai-integration get-template-revision`: {"data": {"specTemplateId", "content"}}.
+
+What a rule cannot read is not checked: a rule matches words a run is given, never what a run did,
+so a live check (a 403 on a write, a velocity record in Recon's memory) stays the issue's own.
+Each rule names the issue that closes it; `--issue` keeps only those rules.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+
+
+class Unreadable(Exception):
+    """A file that holds no template. records.py answers it as its own refusal (exit 2); it is not
+    imported from there, since records.py runs as __main__ and a second import would be a second class."""
+
+# The set writers and readers by id: names can be renamed in the UI, ids cannot. A name is the
+# fallback for a revision content that carries none.
+CMR_ID = "cc14d807-9299-41a5-8ed0-4a822fd26123"
+MIX_ID = "01a2142c-c595-748d-a867-12c3513df34d"
+REFRESH_ID = "01a264bf-29e2-733b-a9f7-c7204a6c2589"
+SET_WRITERS = {CMR_ID: "Create Music Release", MIX_ID: "Create Music Release Mix",
+               REFRESH_ID: "Refresh Music Release"}
+RELEASE_WRITERS = {CMR_ID, REFRESH_ID}
+RETIRED = {"01a2082c-c4ed-721d-be07-8633bb44a16d": "YouTube Daily Data",
+           "01a25ce7-ca2b-72ce-9eab-2951616236fe": "Dry scan (read-only)",
+           "01a2841e-1c09-72bc-aca8-103209ce8ed7": "Reach reports archive (read-only)"}
+RECON, PLANNING = "YouTube Recon", "YouTube Planning"
+ONBOARDING = "YouTube Onboarding"
+CALENDAR_READERS = {RECON, "YouTube Analytics", "YouTube Channel Audit", "Create Music Release Mix"}
+
+
+@dataclass
+class Step:
+    index: int
+    name: str
+    description: str
+    subtasks: list[str]
+    rubric: str
+
+    def label(self) -> str:
+        return f"step {self.index + 1} '{self.name}'"
+
+    def text(self) -> str:
+        return "\n".join([self.description, *self.subtasks, self.rubric])
+
+
+@dataclass
+class Template:
+    id: str | None
+    name: str
+    description: str
+    requirements: str
+    design: str
+    steps: list[Step]
+    read_ids: set[str]
+    read_names: set[str]
+    source: str
+    revision_id: str | None = None
+
+    def units(self) -> list[tuple[str, str]]:
+        """Every text a run is given, each with where it sits."""
+        out = [("description", self.description), ("requirements.md", self.requirements),
+               ("design.md", self.design)]
+        for s in self.steps:
+            out.append((f"{s.label()} description", s.description))
+            out += [(f"{s.label()} subtask {i + 1}", t) for i, t in enumerate(s.subtasks)]
+            out.append((f"{s.label()} rubric", s.rubric))
+        return [(w, t) for w, t in out if t]
+
+    def all_text(self) -> str:
+        return "\n".join(t for _, t in self.units())
+
+    def is_(self, tid: str) -> bool:
+        return self.id == tid or (self.id is None and self.name == SET_WRITERS.get(tid, RETIRED.get(tid)))
+
+
+def _s(v: Any) -> str:
+    return v if isinstance(v, str) else ""
+
+
+def _template(doc: dict[str, Any], source: str) -> Template:
+    if isinstance(doc.get("data"), dict):  # a verb's answer
+        doc = doc["data"]
+    if isinstance(doc.get("content"), dict):  # a revision row
+        content, tid, rev = doc["content"], doc.get("specTemplateId") or doc.get("spec_template_id"), doc.get("id")
+        doc = {"content": content, "id": tid, "revision": rev}
+    if isinstance(doc.get("template"), dict):
+        row = doc["template"]
+        tasks = doc.get("tasks") or []
+        steps = [Step(i, _s(t.get("name")), _s(t.get("description")), [_s(x) for x in t.get("subtasks") or []],
+                      _s(t.get("validator_rubric") or t.get("validatorRubric")))
+                 for i, t in enumerate(sorted(tasks, key=lambda t: t.get("order_index", t.get("orderIndex", 0))))]
+        reads = doc.get("reads") or []
+        return Template(row.get("id"), _s(row.get("name")), _s(row.get("description")),
+                        _s(row.get("requirements_md")), _s(row.get("design_md")), steps,
+                        {r.get("producer_spec_template_id") or r.get("producerSpecTemplateId") for r in reads} - {None},
+                        {_s(r.get("producer_name") or r.get("producerName") or r.get("name")) for r in reads} - {""},
+                        source, row.get("current_revision_id"))
+    content = doc.get("content") if isinstance(doc.get("content"), dict) else doc
+    if "taskTemplates" in content or "designMd" in content:
+        tasks = content.get("taskTemplates") or []
+        steps = [Step(i, _s(t.get("name")), _s(t.get("description")), [_s(x) for x in t.get("subtasks") or []],
+                      _s(t.get("validatorRubric")))
+                 for i, t in enumerate(sorted(tasks, key=lambda t: t.get("orderIndex", 0)))]
+        reads = content.get("reads") or []
+        return Template(doc.get("id"), _s(content.get("name")), _s(content.get("description")),
+                        _s(content.get("requirementsMd")), _s(content.get("designMd")), steps,
+                        {r.get("producerSpecTemplateId") for r in reads} - {None},
+                        {_s(r.get("producerName") or r.get("name")) for r in reads} - {""},
+                        source, doc.get("revision"))
+    raise Unreadable(f"{source}: not a template (an export row, a revision's content, or get-template-revision's answer)")
+
+
+def normalize(docs: list[dict[str, Any]], source: str = "<given>") -> list[Template]:
+    return [_template(d, source) for d in docs]
+
+
+def load(paths: list[str]) -> list[Template]:
+    out: list[Template] = []
+    for p in paths:
+        try:
+            text = Path(p).read_text(encoding="utf-8")
+        except OSError as e:
+            raise Unreadable(f"cannot read {p}: {e.strerror}") from None
+        try:
+            docs = [json.loads(text)]
+        except json.JSONDecodeError:
+            try:
+                docs = [json.loads(ln) for ln in text.splitlines() if ln.strip()]
+            except json.JSONDecodeError as e:
+                raise Unreadable(f"{p}: neither JSON nor JSON Lines: {e}") from None
+        docs = [d for doc in docs for d in (doc if isinstance(doc, list) else [doc])]
+        if not docs or not all(isinstance(d, dict) for d in docs):
+            raise Unreadable(f"{p}: holds no template")
+        out += [_template(d, p) for d in docs]
+    return out
+
+
+# ── the rules ──────────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class Rule:
+    name: str
+    issues: list[str]
+    says: str
+    check: Callable[[Template, list[Template]], list[dict[str, Any]]] = field(repr=False)
+
+
+def _hits(t: Template, patterns: list[re.Pattern[str]], keep: Callable[[str, re.Match[str]], bool] | None = None,
+          units: list[tuple[str, str]] | None = None) -> list[dict[str, Any]]:
+    found = []
+    for where, text in units if units is not None else t.units():
+        for pat in patterns:
+            for m in pat.finditer(text):
+                if keep and not keep(text, m):
+                    continue
+                line = text.count("\n", 0, m.start()) + 1
+                a, b = max(0, m.start() - 80), min(len(text), m.end() + 80)
+                f: dict[str, Any] = {"where": where, "text": " ".join(text[a:b].split())}
+                if where.endswith(".md"):
+                    f["line"] = line
+                found.append(f)
+    return found
+
+
+def _clause(text: str, m: re.Match[str]) -> str:
+    """The rest of the instruction a match sits in: up to the next ';', sentence end or line end."""
+    tail = text[m.end():m.end() + 300]
+    stop = re.search(r";|\.\s|\n", tail)
+    return text[m.start():m.end() + (stop.start() if stop else len(tail))]
+
+
+UPLOAD = [re.compile(r"\bupload_video\.py\b"), re.compile(r"\bapply_video\.py\s+schedule\b"),
+          re.compile(r"\bintent\.py\s+key\s+(?:upload|schedule)\b"), re.compile(r"\bvideos\.insert\b")]
+WRITE = [re.compile(r"\bapply_video\.py\b(?!\s+schedule)"), re.compile(r"\bapply_channel\.py\b"),
+         re.compile(r"\bcomments\.py\s+(?:reply|hide)\b")]
+
+
+def r_upload(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    return _hits(t, UPLOAD)
+
+
+def r_write(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    issue = "#625" if t.name == PLANNING else "#726" if t.name == ONBOARDING else "#571"
+    return [{**f, "issue": issue} for f in _hits(t, WRITE, keep=lambda s, m: "--dry-run" not in _clause(s, m))]
+
+
+def r_origin(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    # `publication_records` was the release scan's list of record-publication calls with origin scan.
+    return _hits(t, [re.compile(r"--origin[ =]+[`\"']?scan\b"), re.compile(r"\bpublication_records\b")])
+
+
+ENQUEUE = re.compile(r"\benqueue-publications\b")
+ASKS = re.compile(r"await-reply|\b[Bb]uttons?\b|\b[Ww]ait(?:s|ing)? up to\b|\bApprove\b")
+# A question that is no approval: the owner's links (ADR-897), the release's own date (ADR-692) and a
+# project setting asked once and saved.
+MAY_ASK = re.compile(r"update-project-credentials|--set date=|links\.offer|\bscan links\b")
+
+
+def _proposing(t: Template) -> list[Step]:
+    return [s for s in t.steps if ENQUEUE.search(s.text())]
+
+
+def r_approval(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    out = []
+    for s in _proposing(t):
+        for i, sub in enumerate(s.subtasks):
+            if ENQUEUE.search(sub) and not ASKS.search(sub):
+                continue
+            if ASKS.search(sub) and not MAY_ASK.search(sub):
+                out.append({"where": f"{s.label()} subtask {i + 1}", "text": " ".join(sub.split())[:240]})
+    return out
+
+
+def r_last_act(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    return [{"where": s.label(), "text": "a proposing step does not say the proposal is its last act"}
+            for s in _proposing(t) if not re.search(r"\blast act\b", s.text())]
+
+
+def r_playlists(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    return [{"where": s.label(), "text": "a proposing step names no playlists in its items' metadata"}
+            for s in _proposing(t) if not re.search(r"\bplaylists\b", s.text())]
+
+
+# The old forms: a title built from the artist, the song, a format label and the subgenre. A bare
+# "(Story)" is not matched: older Shorts on the channel still carry it, and a step may look for it.
+OLD_TITLES = [re.compile(r"\[Artist\]\s*[–-]\s*\[Song Title\]"), re.compile(r"\bArtist\s*[–-]\s*Song\s*\("),
+              re.compile(r"artist-song-format-subgenre"), re.compile(r"\bv2\b")]
+NEW_TITLES = ["(Official Music Video)", "(Official Lyric Video)", "(Visualizer)", "<Song> — <"]
+
+
+def r_titles(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if not (any(t.is_(i) for i in RELEASE_WRITERS) and _proposing(t)):
+        return []
+    out = _hits(t, OLD_TITLES)
+    text = t.all_text()
+    out += [{"where": "template", "text": f"the title template does not state {form}"}
+            for form in NEW_TITLES if form not in text]
+    return out
+
+
+PUBLISH_QUERY = [re.compile(r"--key-prefix[ =]+[`\"']?publish:(?!distrokid)"),
+                 re.compile(r"\brecords\.py\s+(?:write|check|update)\s+publish\b"),
+                 re.compile(r"--key[ =]+[`\"']?publish:(?!distrokid)")]
+
+
+def r_publish(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    return _hits(t, PUBLISH_QUERY)
+
+
+def r_readers(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if not re.search(r"\blist-publications\b", t.all_text()):
+        return []
+    missing = [name for tid, name in SET_WRITERS.items()
+               if not t.is_(tid) and tid not in t.read_ids and name not in t.read_names]
+    return [{"where": "reads", "text": f"reads what went out without declaring {name}"} for name in missing]
+
+
+def r_reporting(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    return _hits(t, [re.compile(r"\breporting\.py\b")])
+
+
+VELOCITY = [re.compile(r"\bvelocity:"), re.compile(r"\bvelocity records?\b"),
+            re.compile(r"\brecords\.py\s+(?:write|check|update)\s+velocity\b"), re.compile(r"\bvelocity\.py\b")]
+
+
+def r_velocity(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    return [] if t.name == RECON else _hits(t, VELOCITY)
+
+
+def r_studio(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    return _hits(t, [re.compile(r"\bstudio:"), re.compile(r"\bstudio records?\b"),
+                     re.compile(r"\brecords\.py\s+(?:write|check|update)\s+studio\b")])
+
+
+RETIRED_NAMES = [re.compile(r"\bDaily Data\b", re.I), re.compile(r"\bDry scan\b", re.I),
+                 re.compile(r"\bReach reports archive\b", re.I), re.compile(r"\bdry_scan\.py\b")]
+
+
+def r_retired(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if any(t.is_(i) for i in RETIRED) or t.name in RETIRED.values():
+        return [{"where": "template", "text": f"{t.name} is still in the set"}]
+    out = [{"where": "reads", "text": f"declares a read of {name}"} for tid, name in RETIRED.items()
+           if tid in t.read_ids or name in t.read_names]
+    return out + _hits(t, RETIRED_NAMES)
+
+
+PLAN_RECORDS = [re.compile(r"\brecords\.py\s+(?:write|check|update)\s+plan\b"),
+                re.compile(r"--key-prefix[ =]+[`\"']?plan:"), re.compile(r"\bplan:<"),
+                re.compile(r"\bplan records?\b", re.I), re.compile(r"`plan:?` records?\b")]
+
+
+def r_plan(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    return _hits(t, PLAN_RECORDS)
+
+
+def r_calendar_writer(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if t.name != PLANNING:
+        return []
+    steps = [s for s in t.steps if "calendar" in s.name.lower()]
+    if not steps:
+        return [{"where": "template", "text": "no step builds the calendar"}]
+    out = []
+    for s in steps:
+        if "upsert-content-plan-events" not in s.text():
+            out.append({"where": s.label(), "text": "builds the calendar without upsert-content-plan-events"})
+        if not (re.search(r"upsert-content-plan-events", s.rubric)
+                and re.search(r"\bcreated\b.*\bupdated\b.*\bunchanged\b", s.rubric, re.S)):
+            out.append({"where": f"{s.label()} rubric",
+                        "text": "the rubric does not judge the slots by the upsert's answers"})
+    return out
+
+
+def r_calendar_readers(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if t.name in CALENDAR_READERS and "list-calendar-events" not in t.all_text():
+        return [{"where": "template", "text": "reads the content plan without list-calendar-events"}]
+    return []
+
+
+def r_planning(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if t.name != PLANNING:
+        return []
+    text = t.all_text()
+    out = [{"where": "template", "text": f"Planning does not call {verb}"}
+           for verb in ("propose-publication-operation", "propose-channel-change") if verb not in text]
+    for s in t.steps:
+        if s.name == "Propose the changes" and re.search(r"await-reply|\bbuttons?\b", s.text()):
+            out.append({"where": s.label(), "text": "asks the owner before or after proposing"})
+    return out
+
+
+RULES = [
+    Rule("run-token-upload", ["#590", "#571"], "no step uploads, schedules or claims an upload itself", r_upload),
+    Rule("run-token-write", ["#571", "#625", "#726"],
+         "no step writes YouTube with the run's token (apply_* without --dry-run, comment replies and hides)",
+         r_write),
+    Rule("origin-scan", ["#590"], "a recorded post is imported; nothing runs the scan's record list (ADR-897)",
+         r_origin),
+    Rule("approval-around-proposal", ["#590"],
+         "a proposing step asks nothing around its proposal but the owner's links, the release date or a setting",
+         r_approval),
+    Rule("proposal-last-act", ["#590"], "a proposing step says the proposal is its last act", r_last_act),
+    Rule("playlists-in-metadata", ["#590", "#726"], "a proposing step names its items' playlists (ADR-1090)",
+         r_playlists),
+    Rule("title-template", ["#590"],
+         "a release's titles: <Song> (Official Music Video|Official Lyric Video|Visualizer), Shorts <Song> — <angle>",
+         r_titles),
+    Rule("publish-records", ["#590"], "no step queries or writes a publish: record", r_publish),
+    Rule("readers-declare-set-writers", ["#590"],
+         "a reader of what went out declares every set writer (ADR-109)", r_readers),
+    Rule("reporting-api", ["#614"], "no step calls reporting.py (ADR-813)", r_reporting),
+    Rule("velocity-outside-recon", ["#614"], "velocity is Recon's own, of watch: videos", r_velocity),
+    Rule("studio-records", ["#614"], "no step reads or writes studio: records", r_studio),
+    Rule("retired-templates", ["#614"],
+         "Daily Data, Dry scan and Reach reports archive are gone, and nothing reads or names them", r_retired),
+    Rule("plan-records", ["#644"], "the content plan is the calendar's, not plan: records (ADR-848)", r_plan),
+    Rule("calendar-writer", ["#644"], "Planning builds the calendar with upsert-content-plan-events",
+         r_calendar_writer),
+    Rule("calendar-readers", ["#644"], "Recon, Analytics, Channel Audit and the Mix read list-calendar-events",
+         r_calendar_readers),
+    Rule("planning-proposes", ["#625"], "Planning proposes operations and channel changes, asking nothing",
+         r_planning),
+]
+
+
+def audit(templates: list[Template], issues: set[str] | None = None) -> dict[str, Any]:
+    rules = [r for r in RULES if issues is None or set(r.issues) & issues]
+    findings = []
+    for t in templates:
+        for r in rules:
+            for f in r.check(t, templates):
+                issue = f.pop("issue", r.issues[0])
+                if issues is not None and issue not in issues:
+                    continue
+                findings.append({"rule": r.name, "issue": issue, "template": t.name, **f})
+    table = {r.name: {"issues": r.issues, "says": r.says,
+                      "findings": sum(f["rule"] == r.name for f in findings)} for r in rules}
+    return {"ok": True, "red": bool(findings),
+            "templates": [{"name": t.name, "id": t.id, "revision": t.revision_id, "file": t.source}
+                          for t in templates],
+            "rules": table, "findings": findings}

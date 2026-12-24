@@ -26,6 +26,9 @@ Commands (all print JSON on stdout; a refusal exits 2 with {"ok": false, "error"
   records.py anchor --date D --time HH:MM --timezone TZ
                                        the release moment, for `write release_anchor --at`
   records.py publications --file F   a saved `list-publications` answer, read as where each post is
+  records.py audit-recipe FILE... [--issue N]...
+                                       the contract checked against recipes' text (recipe_audit.py);
+                                       exits 1 when a rule is broken
 
 What went out is not a record here: it is the publications' (ADR-689). A recipe proposes with
 `ai-integration enqueue-publications`, moves with `move-publication-set` and reads with
@@ -1609,6 +1612,11 @@ def parser() -> argparse.ArgumentParser:
     an.add_argument("--timezone", required=True, help="profile:channel's timezone")
     pb = sub.add_parser("publications", help="a saved `list-publications` answer, read as where each post is")
     pb.add_argument("--file", required=True, help="the answer, as `ai-integration list-publications` printed it")
+    ar = sub.add_parser("audit-recipe", help="the contract checked against the text of recipes")
+    ar.add_argument("files", nargs="+",
+                    help="JSON or JSON Lines: export rows, revision contents or get-template-revision answers")
+    ar.add_argument("--issue", action="append",
+                    help="only the rules a board issue closes, e.g. 590; repeatable (default: every rule)")
     return p
 
 
@@ -1715,6 +1723,20 @@ def main(argv: list[str] | None = None) -> int:
             out = {"ok": True, "at": anchor_instant(args.date, args.time, args.timezone)}
         elif args.command == "publications":
             out = {"ok": True, "facts": publication_facts(_load_json(args.file))}
+        elif args.command == "audit-recipe":
+            # Imported only here, from beside this file: every other command runs without it, and a step
+            # may run this script with `python3 -I`, which leaves the script's folder off the path.
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import recipe_audit
+            issues = {"#" + i.lstrip("#") for i in args.issue} if args.issue else None
+            try:
+                templates = recipe_audit.load(args.files)
+            except recipe_audit.Unreadable as e:
+                raise Refusal(str(e)) from None
+            out = recipe_audit.audit(templates, issues)
+            # Exit 1, apart from a refusal's 2: the input was read and a rule is broken.
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return 1 if out["red"] else 0
         else:
             raw = {k: v for k, v in vars(args).items() if k not in RUN_FLAGS and v is not None}
             if args.command == "key":
