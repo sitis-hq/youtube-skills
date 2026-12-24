@@ -43,8 +43,13 @@ RETIRED = {"01a2082c-c4ed-721d-be07-8633bb44a16d": "YouTube Daily Data",
            "01a25ce7-ca2b-72ce-9eab-2951616236fe": "Dry scan (read-only)",
            "01a2841e-1c09-72bc-aca8-103209ce8ed7": "Reach reports archive (read-only)"}
 RECON, PLANNING = "YouTube Recon", "YouTube Planning"
-ONBOARDING = "YouTube Onboarding"
-CALENDAR_READERS = {RECON, "YouTube Analytics", "YouTube Channel Audit", "Create Music Release Mix"}
+ONBOARDING, COMMUNITY = "YouTube Onboarding", "YouTube Community"
+ANALYTICS, CHANNEL_AUDIT = "YouTube Analytics", "YouTube Channel Audit"
+CALENDAR_READERS = {RECON, ANALYTICS, CHANNEL_AUDIT, "Create Music Release Mix"}
+# The readers of the channel's own posts' numbers: since #614 they come from the verb (ADR-813, ADR-1051).
+STATS_READERS = {PLANNING, RECON, ANALYTICS, CHANNEL_AUDIT}
+# Who proposes edits of the channel's videos (ADR-1097) and its settings (ADR-951, ADR-1090).
+CHANNEL_CHANGERS = {PLANNING, ONBOARDING}
 
 
 @dataclass
@@ -212,6 +217,11 @@ def r_origin(t: Template, _: list[Template]) -> list[dict[str, Any]]:
 
 
 ENQUEUE = re.compile(r"\benqueue-publications\b")
+# Every verb by which a run proposes posts or changes the owner approves in Publishing: a step that
+# calls one asks nothing around it and ends on it (the owner's decision of 2026-12-18). Not
+# move-publication-set: it moves the release's own date (ADR-692), which the chat may still confirm.
+PROPOSE = re.compile(r"\b(?:enqueue-publications|propose-post-edit|propose-channel-change|"
+                     r"propose-publication-operation)\b")
 NEGATED = re.compile(r"\b(?:never|not|no|nor|without|nothing)\b[^.;]{0,40}$", re.I)
 
 
@@ -228,8 +238,18 @@ ASKS = re.compile(r"await-reply|\b[Bb]uttons?\b|\b[Ww]ait(?:s|ing)? (?:up to|for
 MAY_ASK = re.compile(r"update-project-credentials|--set date=|links\.offer|\bscan links\b")
 
 
-def _proposing(t: Template) -> list[Step]:
+def _enqueuing(t: Template) -> list[Step]:
     return [s for s in t.steps if ENQUEUE.search(s.text())]
+
+
+def _proposing(t: Template) -> list[Step]:
+    """Steps that propose: a prohibition ("never propose-post-edit") does not make one."""
+    return [s for s in t.steps if any(not _negated(x, m) for x in [s.description, *s.subtasks, s.rubric]
+                                      for m in PROPOSE.finditer(x))]
+
+
+def _issue_of(t: Template) -> str:
+    return "#625" if t.name == PLANNING else "#571" if t.name in (ONBOARDING, COMMUNITY) else "#590"
 
 
 def _asks(sub: str) -> bool:
@@ -240,7 +260,7 @@ def _asks(sub: str) -> bool:
 def r_approval(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     # Only the proposing steps' subtasks are read: the design's prose is one text for every step, and an
     # approval there may belong to a step that proposes nothing (covers, scenes).
-    return [{"where": f"{s.label()} subtask {i + 1}", "text": " ".join(sub.split())[:240]}
+    return [{"where": f"{s.label()} subtask {i + 1}", "text": " ".join(sub.split())[:240], "issue": _issue_of(t)}
             for s in _proposing(t) for i, sub in enumerate(s.subtasks) if _asks(sub)]
 
 
@@ -250,14 +270,17 @@ LAST_ACT = re.compile(r"\blast act\b")
 def r_last_act(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     out = []
     for s in _proposing(t):
-        first = next((i for i, sub in enumerate(s.subtasks) if ENQUEUE.search(sub)), None)
+        first = next((i for i, sub in enumerate(s.subtasks)
+                      if any(not _negated(sub, m) for m in PROPOSE.finditer(sub))), None)
         said = [i for i, sub in enumerate(s.subtasks)
                 if any(not _negated(sub, m) for m in LAST_ACT.finditer(sub))]
         if first is None or not [i for i in said if i >= first]:
-            out.append({"where": s.label(), "text": "no subtask at or after the proposal says it is the step's last act"})
+            out.append({"where": s.label(), "text": "no subtask at or after the proposal says it is the step's last act",
+                        "issue": _issue_of(t)})
             continue
         out += [{"where": f"{s.label()} subtask {i + 1}", "text": "asks or waits after the proposal: "
-                 + " ".join(sub.split())[:200]} for i, sub in enumerate(s.subtasks) if i > first and _asks(sub)]
+                 + " ".join(sub.split())[:200], "issue": _issue_of(t)}
+                for i, sub in enumerate(s.subtasks) if i > first and _asks(sub)]
     return out
 
 
@@ -268,8 +291,8 @@ PLAYLIST_NONE = re.compile(r"\b(?:never|do not|don't)\s+name\s+(?:any\s+)?playli
 
 def r_playlists(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     out = [{"where": s.label(), "text": "a proposing step does not choose its items' metadata.playlists"}
-           for s in _proposing(t) if not re.search(r"\bmetadata\.playlists\b", s.text())]
-    units = [(f"{s.label()} subtask {i + 1}", sub) for s in _proposing(t) for i, sub in enumerate(s.subtasks)]
+           for s in _enqueuing(t) if not re.search(r"\bmetadata\.playlists\b", s.text())]
+    units = [(f"{s.label()} subtask {i + 1}", sub) for s in _enqueuing(t) for i, sub in enumerate(s.subtasks)]
     out += _hits(t, [PLAYLIST_CREATE], keep=lambda s, m: not _negated(s, m), units=units)
     return out + _hits(t, [PLAYLIST_NONE], units=units)
 
@@ -286,7 +309,7 @@ NEW_TITLES = {"(Official Music Video)": re.compile(r"\(Official Music Video\)"),
 
 
 def r_titles(t: Template, _: list[Template]) -> list[dict[str, Any]]:
-    if not (any(t.is_(i) for i in RELEASE_WRITERS) and _proposing(t)):
+    if not (any(t.is_(i) for i in RELEASE_WRITERS) and _enqueuing(t)):
         return []
     # "never \"v2\"" states the owner's rule; any other v2 or old form is a title still made the old way.
     out = _hits(t, OLD_TITLES, keep=lambda s, m: not _negated(s, m))
@@ -306,7 +329,7 @@ def r_title_guard(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     if not any(t.is_(i) for i in RELEASE_WRITERS | {MIX_ID}):
         return []
     return [{"where": s.label(), "text": f"a proposing step does not say what it does on {code}"}
-            for s in _proposing(t) for code in GUARD_CODES if code not in s.text()]
+            for s in _enqueuing(t) for code in GUARD_CODES if code not in s.text()]
 
 
 PUBLISH_QUERY = [re.compile(r"--key-prefix[ =]+[`\"']?publish:(?!distrokid)"),
@@ -345,7 +368,9 @@ def r_studio(t: Template, _: list[Template]) -> list[dict[str, Any]]:
 
 
 RETIRED_NAMES = [re.compile(r"\bDaily Data\b", re.I), re.compile(r"\bDry scan\b", re.I),
-                 re.compile(r"\bReach reports archive\b", re.I), re.compile(r"\bdry_scan\.py\b")]
+                 re.compile(r"\bReach reports archive\b", re.I), re.compile(r"\bdry_scan\.py\b"),
+                 # Daily Data's click-through scale: the collector settles it now (ADR-988).
+                 re.compile(r"\bctr-scale-check\.md\b")]
 
 
 def r_retired(t: Template, _: list[Template]) -> list[dict[str, Any]]:
@@ -379,6 +404,14 @@ def r_calendar_writer(t: Template, _: list[Template]) -> list[dict[str, Any]]:
                 and re.search(r"\bcreated\b.*\bupdated\b.*\bunchanged\b", s.rubric, re.S)):
             out.append({"where": f"{s.label()} rubric",
                         "text": "the rubric does not judge the slots by the upsert's answers"})
+        # ADR-1096 and ADR-848: a slot another instance planned, and an entry the person edited, are
+        # left as they are; a step that does not name them retries or overwrites.
+        for code in ("CALENDAR_KEY_OF_ANOTHER_INSTANCE", "CALENDAR_PERSON_EDITED"):
+            if code not in s.text():
+                out.append({"where": s.label(), "text": f"does not say what it does on {code}"})
+        # The calendar needs no approval (the verb's help): the person edits it in the calendar.
+        out += [{"where": f"{s.label()} subtask {i + 1}", "text": "asks the owner about the calendar in the chat: "
+                 + " ".join(sub.split())[:200]} for i, sub in enumerate(s.subtasks) if _asks(sub)]
     return out
 
 
@@ -392,12 +425,128 @@ def r_planning(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     if t.name != PLANNING:
         return []
     text = t.all_text()
+    # ADR-1097: an edit of any channel video is proposed by its video id; the verb itself turns one a
+    # publication carries into that publication's operations.
     out = [{"where": "template", "text": f"Planning does not call {verb}"}
-           for verb in ("propose-publication-operation", "propose-channel-change") if verb not in text]
-    for s in t.steps:
-        if s.name == "Propose the changes" and re.search(r"await-reply|\bbuttons?\b", s.text()):
-            out.append({"where": s.label(), "text": "asks the owner before or after proposing"})
+           for verb in ("propose-post-edit", "propose-channel-change") if verb not in text]
+    # Nothing of Planning's is approved in the chat any more: not a change, not the calendar. A setting
+    # asked once and saved stays a question.
+    out += [{"where": f"{s.label()} subtask {i + 1}", "text": "asks the owner in the chat: " + " ".join(sub.split())[:200]}
+            for s in t.steps for i, sub in enumerate(s.subtasks) if _asks(sub)]
+    # Every act on the channel is a proposal now, so Planning claims no intent of its own.
+    out += _hits(t, [re.compile(r"\bintent\.py\b")], keep=lambda s, m: not _negated(s, m))
     return out
+
+
+POST_EDIT = re.compile(r"\bpropose-post-edit\b")
+# ADR-1094 as ADR-1097 applies it to a new title of a video already out, and ADR-1097's own refusals.
+POST_EDIT_CODES = ("PUBLICATION_TITLE_DUPLICATES_PUBLIC_POST", "PUBLICATION_TITLE_VERSION_LABEL_ONLY",
+                   "PUBLICATION_POST_EDIT_ALREADY_OPEN", "PUBLICATION_POST_EDIT_NOT_PROPOSABLE")
+# A title that names a version by its number alone: refused by the queue (ADR-1094 point 3), and never
+# what the owner's template writes (2026-12-24). A prohibition ("never v2") is the rule itself.
+VERSION_ONLY = re.compile(r"\b(?:v\s?\d+|ver\.?\s?\d+|version\s+(?:\d+|two|three))\b", re.I)
+
+
+def r_post_edit(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    out = []
+    for s in t.steps:
+        if not any(not _negated(x, m) for x in [s.description, *s.subtasks] for m in POST_EDIT.finditer(x)):
+            continue
+        text = s.text()
+        out += [{"where": s.label(), "text": f"proposes a post edit without saying what it does on {code}"}
+                for code in POST_EDIT_CODES if code not in text]
+        # A Studio Test & compare is stopped by a write (ADR-1097): the run that read one names its end.
+        if "--test-ends-at" not in text:
+            out.append({"where": s.label(), "text": "proposes a post edit without naming a running Studio test's end (--test-ends-at)"})
+    units = [(f"{s.label()} subtask {i + 1}", sub) for s in _proposing(t) for i, sub in enumerate(s.subtasks)]
+    if t.name in CHANNEL_CHANGERS:
+        units += [(w, x) for w, x in t.units() if w.endswith(".md")]
+    return out + _hits(t, [VERSION_ONLY], keep=lambda s, m: not _negated(s, m) and _titled(s, m), units=units)
+
+
+def _titled(text: str, m: re.Match[str]) -> bool:
+    """The label sits in a title ("<Song> v2", "titled ... v2"), not in an API's name ("Data API v3")."""
+    before = text[max(0, m.start() - 60):m.start()]
+    return bool(re.search(r"\btitle|[>\])]\s*$", before, re.I)) and not re.search(r"\bAPI\s*$|/$", before)
+
+
+# ADR-1090 and ADR-683: what has no API (the avatar, Studio's thumbnail tests) is the owner's, done by
+# hand in Studio; a run names it and never does it, through its browser or otherwise.
+BY_HAND = [re.compile(r"\bintent\.py\s+key\s+ab\b"), re.compile(r"\bclaim:ab:"),
+           re.compile(r"\b[Ss]et the avatar\b"), re.compile(r"\bpart\s+`?avatar\b"),
+           re.compile(r"\b[Ss]tart(?:s|ing)?\s+(?:each|the|an?|one)?\s*(?:approved\s+)?(?:thumbnail\s+)?"
+                      r"(?:A/B\s+)?tests?\b(?!\s+(?:result|outcome))"),
+           re.compile(r"\bupload the current\s+thumbnail first\b")]
+
+
+def r_by_hand(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    return [{**f, "issue": "#625" if t.name == PLANNING else "#571"}
+            for f in _hits(t, BY_HAND, keep=lambda s, m: not _negated(s, m) and not _owners(s, m))]
+
+
+def _owners(text: str, m: re.Match[str]) -> bool:
+    """The match is what the owner does: "the owner starts the test in Studio", "named for the owner"."""
+    near = text[max(0, m.start() - 80):m.end() + 80]
+    return bool(re.search(r"\b(?:the owner|he|him|his own|by hand)\b", near, re.I))
+
+
+# ADR-951, ADR-1090: every channel setting with an API is one card in Publishing, with one open change
+# per channel; a step that proposes one says what it does when one is already open.
+def r_channel_card(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    out = []
+    if t.name in CHANNEL_CHANGERS and "propose-channel-change" not in t.all_text():
+        out.append({"where": "template", "text": "changes the channel's settings without propose-channel-change"})
+    for s in t.steps:
+        text = s.text()
+        if "propose-channel-change" not in text:
+            continue
+        if "PUBLICATION_CHANNEL_CHANGE_ALREADY_OPEN" not in text:
+            out.append({"where": s.label(), "text": "proposes a channel change without saying what it does on "
+                                                     "PUBLICATION_CHANNEL_CHANGE_ALREADY_OPEN"})
+        if re.search(r"\bwatermark\b", text, re.I) and not re.search(r"--watermark-(?:run-id|unset)\b", text):
+            out.append({"where": s.label(), "text": "names a watermark but does not propose it (--watermark-run-id)"})
+        if re.search(r"\bplaylists?\b", text, re.I) and "--playlists-file" not in text:
+            out.append({"where": s.label(), "text": "names playlists but does not propose them (--playlists-file)"})
+    # Onboarding's old guard read Planning's intents, which Planning no longer writes (it fails open).
+    out += _hits(t, [re.compile(r"\bclaim:(?:settings|metadata|branding):")])
+    return [{**f, "issue": "#625" if t.name == PLANNING else "#571"} for f in out]
+
+
+# ADR-1099: no run takes a census. A post is recorded only from the owner's link in Create Music
+# Release (or Refresh, the same release's run), and nothing proposes places from a listing.
+def r_census(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    out = _hits(t, [re.compile(r"\bmap-posts\b")], keep=lambda s, m: not _negated(s, m))
+    if not any(t.is_(i) for i in RELEASE_WRITERS):
+        out += _hits(t, [re.compile(r"\brecord-publication\b")], keep=lambda s, m: not _negated(s, m))
+    return out
+
+
+def r_stats(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    if t.name in STATS_READERS and "list-publication-stats" not in t.all_text():
+        return [{"where": "template", "text": "judges the channel's own posts without list-publication-stats"}]
+    return []
+
+
+def r_recon_velocity(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    """#614: with Daily Data gone, Recon takes its competitors' numbers itself and writes their velocity."""
+    if t.name != RECON:
+        return []
+    text = t.all_text()
+    need = {"records.py write velocity": r"\brecords\.py\s+write\s+velocity\b",
+            "youtube-metrics velocity.py": r"\bvelocity\.py\b",
+            "data_api.py videos": r"\bdata_api\.py\s+videos\b"}
+    return [{"where": "template", "text": f"Recon does not take its own watch: numbers ({what})"}
+            for what, pat in need.items() if not re.search(pat, text)]
+
+
+def r_genre(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    """A release's title carries no subgenre since the owner's template: a reader of a song's genre takes
+    the words after the title's last bracket, else the video's first tag (youtube-strategy channel-types.md)."""
+    if t.name not in (RECON, "Create Music Release Mix") or not re.search(r"\bgenre\b", t.all_text(), re.I):
+        return []
+    if re.search(r"tags\[0\]|\bfirst tag\b", t.all_text()):
+        return []
+    return [{"where": "template", "text": "reads a song's genre from its title alone, not its first tag"}]
 
 
 RULES = [
@@ -431,8 +580,27 @@ RULES = [
          r_calendar_writer),
     Rule("calendar-readers", ["#644"], "Recon, Analytics, Channel Audit and the Mix read list-calendar-events",
          r_calendar_readers),
-    Rule("planning-proposes", ["#625"], "Planning proposes operations and channel changes, asking nothing",
+    Rule("planning-proposes", ["#625"],
+         "Planning proposes post edits and channel changes, claims no intent and asks nothing in the chat",
          r_planning),
+    Rule("post-edit-guard", ["#729", "#625"],
+         "a post edit acts on the title guard's and the edit's refusals, names a running Studio test's end, "
+         "and no title is a bare version label (ADR-1094, ADR-1097)", r_post_edit),
+    Rule("by-hand-only", ["#625", "#571"],
+         "the avatar and Studio's thumbnail tests are the owner's: a run names them, never does them (ADR-1090)",
+         r_by_hand),
+    Rule("channel-change-card", ["#571", "#625"],
+         "every channel setting with an API is one propose-channel-change, its open card acted on (ADR-951, ADR-1090)",
+         r_channel_card),
+    Rule("no-census", ["#591"],
+         "no run maps or records posts from a listing; only the owner's links in a release's run (ADR-1099)",
+         r_census),
+    Rule("stats-readers", ["#614"], "Planning, Recon, Analytics and Channel Audit read list-publication-stats",
+         r_stats),
+    Rule("recon-velocity", ["#614"], "Recon takes its watch: videos' numbers and writes their velocity itself",
+         r_recon_velocity),
+    Rule("genre-reader", ["#590"], "a song's genre is read after the title's bracket, else from its first tag",
+         r_genre),
 ]
 
 

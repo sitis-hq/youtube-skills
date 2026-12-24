@@ -52,6 +52,15 @@ GOOD_PROPOSE = [
     "3 The proposal is this step's last act: say in one line how many items were proposed and that they "
     "wait for the owner in Publishing",
 ]
+PLANNING_PROPOSE = [
+    "1 Per video: ai-integration propose-post-edit --destination-id <id> --platform-id <video> --title-file t.txt "
+    "--thumbnail-run-id <run> --thumbnail-s3-key <key>, with --test-ends-at <its end> when a Studio test runs; "
+    "on PUBLICATION_TITLE_DUPLICATES_PUBLIC_POST or PUBLICATION_TITLE_VERSION_LABEL_ONLY recompose the title once, "
+    "on PUBLICATION_POST_EDIT_ALREADY_OPEN or PUBLICATION_POST_EDIT_NOT_PROPOSABLE name it and go on",
+    "2 Channel: ai-integration propose-channel-change --destination-id <id> --description-file d.txt; on "
+    "PUBLICATION_CHANNEL_CHANGE_ALREADY_OPEN say an earlier change waits",
+    "3 The proposals are this step's last act: one line with how many wait for the owner in Publishing",
+]
 TITLES = ("Long videos: <Song> (Official Music Video), <Song> (Official Lyric Video) or <Song> (Visualizer). "
           "Shorts: <Song> — <the angle of this cut>.")
 
@@ -325,7 +334,8 @@ class Calendar(unittest.TestCase):
 
     def test_the_calendar_writer_is_green_on_the_upsert_answers(self):
         t = template("YouTube Planning", [{"name": "Build the calendar", "subtasks": [
-            "Write the month with ai-integration upsert-content-plan-events --events-file plan.json"],
+            "Write the month with ai-integration upsert-content-plan-events --events-file plan.json; "
+            "CALENDAR_KEY_OF_ANOTHER_INSTANCE leaves that slot as it is, CALENDAR_PERSON_EDITED keeps the person's edit"],
             "rubric": "Every slot has an entry, shown by the upsert-content-plan-events answer "
                       "(created, updated or unchanged)."}])
         res = recipe_audit.audit(recipe_audit.normalize([t]), issues={"#644"})
@@ -345,10 +355,145 @@ class PlanningProposes(unittest.TestCase):
         self.assertIn("planning-proposes", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
 
     def test_planning_that_proposes_without_asking_is_green(self):
+        t = template("YouTube Planning", [{"name": "Propose the changes", "subtasks": PLANNING_PROPOSE}])
+        res = recipe_audit.audit(recipe_audit.normalize([t]), issues={"#625", "#729"})
+        self.assertEqual(rules_hit(res) - {"calendar-writer"}, set())
+
+    def test_the_old_operation_verb_alone_is_not_enough(self):
+        # ADR-1097: an edit of any channel video goes by its id; propose-post-edit routes a carried one.
         t = template("YouTube Planning", [{"name": "Propose the changes", "subtasks": [
             "ai-integration propose-publication-operation --publication-id <id> --title-file t.txt",
             "ai-integration propose-channel-change --destination-id <id> --description-file d.txt"]}])
+        self.assertIn("planning-proposes", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_planning_that_claims_an_intent_or_asks_in_the_chat_is_red(self):
+        for sub in ("Apply it under youtube-studio: scripts/intent.py claim",
+                    "Send the calendar with Approve and Change buttons and await-reply --timeout 600"):
+            with self.subTest(sub):
+                t = template("YouTube Planning", [{"name": "Propose the changes", "subtasks": [*PLANNING_PROPOSE, sub]}])
+                self.assertIn("planning-proposes", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_a_setting_asked_once_is_no_approval(self):
+        t = template("YouTube Planning", [{"name": "Propose the changes", "subtasks": [
+            "YOUTUBE_PUBLISH_TIME missing in a person's run: ask once and save it with "
+            "ai-integration update-project-credentials --kind config", *PLANNING_PROPOSE]}])
         self.assertNotIn("planning-proposes", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+
+class PostEdits(unittest.TestCase):
+    """#729, ADR-1097 and ADR-1094: an edit of a channel video is proposed by its id and acted on by name."""
+
+    def hit(self, subs: list[str]) -> set[str]:
+        t = template("YouTube Planning", [{"name": "Propose the changes", "subtasks": subs}])
+        return rules_hit(recipe_audit.audit(recipe_audit.normalize([t])))
+
+    def test_a_post_edit_that_names_its_refusals_and_the_test_end_is_green(self):
+        self.assertNotIn("post-edit-guard", self.hit(PLANNING_PROPOSE))
+
+    def test_a_post_edit_silent_on_a_refusal_or_on_a_studio_test_is_red(self):
+        bare = ["ai-integration propose-post-edit --destination-id <id> --platform-id <video> --title-file t.txt",
+                PLANNING_PROPOSE[1], PLANNING_PROPOSE[2]]
+        self.assertIn("post-edit-guard", self.hit(bare))
+        no_test = [PLANNING_PROPOSE[0].replace("--test-ends-at", "the test's end"), *PLANNING_PROPOSE[1:]]
+        self.assertIn("post-edit-guard", self.hit(no_test))
+
+    def test_a_bare_version_label_is_red_and_the_owners_never_v2_green(self):
+        self.assertIn("post-edit-guard", self.hit([*PLANNING_PROPOSE[:2], "2a A re-cut is titled <Song> v2",
+                                                   PLANNING_PROPOSE[2]]))
+        self.assertNotIn("post-edit-guard", self.hit([*PLANNING_PROPOSE[:2],
+                                                      '2a A new version names what differs, never "v2"',
+                                                      PLANNING_PROPOSE[2]]))
+
+
+class ByHand(unittest.TestCase):
+    """ADR-1090, ADR-683: the avatar and Studio's thumbnail tests are the owner's, done by hand."""
+
+    def hit(self, name: str, sub: str) -> set[str]:
+        return rules_hit(recipe_audit.audit(recipe_audit.normalize([template(name, [{"subtasks": [sub]}])])))
+
+    def test_a_run_that_starts_a_test_or_sets_the_avatar_is_red(self):
+        for name, sub in (("YouTube Planning", "Start each approved test, one per browser lifetime"),
+                          ("YouTube Planning", "build the key with intent.py key ab --video-id <id>"),
+                          ("YouTube Onboarding", "Set the avatar in Studio under intent.py claim, part avatar")):
+            with self.subTest(sub):
+                self.assertIn("by-hand-only", self.hit(name, sub))
+
+    def test_naming_them_for_the_owner_and_reading_a_result_is_green(self):
+        for name, sub in (("YouTube Planning", "Name each suggested test for the owner, who starts it in Studio by hand"),
+                          ("YouTube Planning", "Read each running test's end and the finished tests' results in Studio"),
+                          ("YouTube Onboarding", "The avatar has no API: name the chosen file for the owner to set by hand")):
+            with self.subTest(sub):
+                self.assertNotIn("by-hand-only", self.hit(name, sub))
+
+
+class ChannelCard(unittest.TestCase):
+    """ADR-951, ADR-1090: every channel setting with an API is one card in Publishing."""
+
+    GOOD = ("ai-integration propose-channel-change --destination-id <id> --description-file d.txt "
+            "--banner-run-id <run> --banner-s3-key <key> --watermark-run-id <run> --watermark-s3-key <key> "
+            "--playlists-file playlists.json; on PUBLICATION_CHANNEL_CHANGE_ALREADY_OPEN say an earlier change waits "
+            "and propose nothing; this proposal is the step's last act")
+
+    def hit(self, name: str, subs: list[str]) -> set[str]:
+        return rules_hit(recipe_audit.audit(recipe_audit.normalize([template(name, [{"subtasks": subs}])])))
+
+    def test_a_card_with_its_watermark_and_playlists_is_green(self):
+        self.assertNotIn("channel-change-card", self.hit("YouTube Onboarding", [self.GOOD]))
+
+    def test_a_watermark_or_playlists_left_out_or_an_open_card_not_acted_on_is_red(self):
+        for bad in (self.GOOD.replace("--watermark-run-id <run> --watermark-s3-key <key> ", "") + "; the watermark is set later",
+                    self.GOOD.replace("--playlists-file playlists.json", "") + "; create the planned playlists",
+                    self.GOOD.replace("PUBLICATION_CHANNEL_CHANGE_ALREADY_OPEN", "an open change")):
+            with self.subTest(bad[-80:]):
+                self.assertIn("channel-change-card", self.hit("YouTube Onboarding", [bad]))
+
+    def test_onboarding_without_the_card_and_a_guard_on_planning_intents_are_red(self):
+        self.assertIn("channel-change-card", self.hit("YouTube Onboarding", ["Apply nothing"]))
+        self.assertIn("channel-change-card", self.hit("YouTube Onboarding", [
+            self.GOOD, "Skip when Planning's memory holds a committed claim:settings: intent"]))
+
+
+class Census(unittest.TestCase):
+    """ADR-1099: no census; an old post is recorded only from the owner's link in a release's run."""
+
+    def test_map_posts_anywhere_and_a_record_outside_the_release_are_red(self):
+        for name, tid in (("YouTube Planning", "99999999-9999-4999-8999-999999999999"), ("Create Music Release", CMR)):
+            with self.subTest(name):
+                t = template(name, [{"subtasks": ["ai-integration map-posts --items-file places.json"]}], tid=tid)
+                self.assertIn("no-census", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+        t = template("YouTube Analytics", [{"subtasks": ["ai-integration record-publication --origin imported"]}])
+        self.assertIn("no-census", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+    def test_the_release_recording_its_owners_link_is_green(self):
+        t = template("Create Music Release", [{"subtasks": [
+            "record each verified link with ai-integration record-publication --origin imported; never map-posts"]}],
+            tid=CMR)
+        self.assertNotIn("no-census", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+
+
+class OwnNumbers(unittest.TestCase):
+    """#614: the channel's own posts' numbers come from list-publication-stats; Recon keeps its watch."""
+
+    def test_a_reader_without_the_stats_verb_is_red(self):
+        t = template("YouTube Channel Audit", [{"subtasks": ["Rank the videos by data_api.py uploads"]}])
+        self.assertIn("stats-readers", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+        ok = template("YouTube Channel Audit", [{"subtasks": ["ai-integration list-publication-stats > stats.json"]}])
+        self.assertNotIn("stats-readers", rules_hit(recipe_audit.audit(recipe_audit.normalize([ok]))))
+
+    def test_recon_takes_its_own_watch_numbers(self):
+        red = template("YouTube Recon", [{"subtasks": ["Read the velocity: records Daily Data wrote"]}])
+        self.assertIn("recon-velocity", rules_hit(recipe_audit.audit(recipe_audit.normalize([red]))))
+        ok = template("YouTube Recon", [{"subtasks": [
+            "youtube-data: scripts/data_api.py videos --id <watch ids> > snap.json, then youtube-metrics: "
+            "scripts/velocity.py over it and the previous snapshot, then records.py write velocity per watch: video"]}])
+        self.assertNotIn("recon-velocity", rules_hit(recipe_audit.audit(recipe_audit.normalize([ok]))))
+
+    def test_a_genre_from_the_title_alone_is_red(self):
+        red = template("YouTube Recon", [{"subtasks": ["a song's genre read from its full video's title"]}])
+        self.assertIn("genre-reader", rules_hit(recipe_audit.audit(recipe_audit.normalize([red]))))
+        ok = template("YouTube Recon", [{"subtasks": [
+            "a song's genre: the words after the title's last bracket, else the video's first tag (tags[0])"]}])
+        self.assertNotIn("genre-reader", rules_hit(recipe_audit.audit(recipe_audit.normalize([ok]))))
 
 
 class CommandLine(unittest.TestCase):
