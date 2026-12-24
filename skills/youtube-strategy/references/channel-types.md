@@ -34,8 +34,9 @@ owner decides. A `compilation` or `version` names in its `note` which existing w
   closing bracket carries the subgenre there ("… (Official Music Video) Trap Soul"): the titles
   Create Music Release made before its title template of 2026-12-24, and the channel's own title of a
   recorded post, which has no texts. A title that ends with its bracket ("Night Bus (Official Lyric
-  Video)") carries none, and the subgenre is the item's first tag (`metadata.tags[0]`), where Create
-  Music Release puts it. Without either, the release's own texts may name it; a song whose genre
+  Video)") carries none, and the subgenre is the first tag, where Create Music Release puts it: the item's
+  `metadata.tags[0]`, or for a recorded post the first of the tags the channel read gives
+  (`data_api.py videos`). Without either, the release's own texts may name it; a song whose genre
   cannot be read is unknown, never counted.
 - A song **fits** a theme when the theme's genre family is among the song's genres: for an r&b
   theme, r&b, soul, neo-soul, alt r&b, and a hybrid that contains one of them ("Trap Soul",
