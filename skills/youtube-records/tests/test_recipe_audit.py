@@ -249,6 +249,14 @@ class AiUse(unittest.TestCase):
         self.assertIn("ai-use", self.hit(old))
         self.assertIn("ai-use", self.hit(old, "Create Music Release Mix", MIX))
 
+    def test_a_design_that_still_sets_the_flag_is_red(self):
+        t = template("Create Music Release", [{"subtasks": GOOD_PROPOSE}], reads=[MIX, REFRESH], tid=CMR,
+                     design=TITLES + " Each item: privacy public, `containsSyntheticMedia` from MUSIC_AI_GENERATED.")
+        self.assertIn("ai-use", rules_hit(recipe_audit.audit(recipe_audit.normalize([t]))))
+        ok = template("Create Music Release", [{"subtasks": GOOD_PROPOSE}], reads=[MIX, REFRESH], tid=CMR,
+                      design=TITLES + " The platform derives YouTube's `containsSyntheticMedia` from it.")
+        self.assertNotIn("ai-use", rules_hit(recipe_audit.audit(recipe_audit.normalize([ok]))))
+
     def test_stating_the_facts_with_the_marked_placeholder_is_green(self):
         self.assertNotIn("ai-use", self.hit(GOOD_PROPOSE))
 

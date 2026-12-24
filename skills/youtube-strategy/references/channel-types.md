@@ -33,8 +33,8 @@ owner decides. A `compilation` or `version` names in its `note` which existing w
 - A song's genre is read from its release's `full-16x9` publication. A title with words after its last
   closing bracket carries the subgenre there ("… (Official Music Video) Trap Soul"): the titles
   Create Music Release made before its title template of 2026-12-24, and the channel's own title of a
-  recorded post, which has no texts. A title that ends with its bracket ("Night Bus (Official Lyric
-  Video)") carries none, and the subgenre is the first tag, where Create Music Release puts it: the item's
+  recorded post, which has no texts. A title that ends with its bracket ("Artist - Night Bus (Official
+  Lyric Video)", "Artist - Night Bus (2026 Version) [Official Visualizer]") carries none, and the subgenre is the first tag, where Create Music Release puts it: the item's
   `metadata.tags[0]`, or for a recorded post the first of the tags the channel read gives
   (`data_api.py videos`). Without either, the release's own texts may name it; a song whose genre
   cannot be read is unknown, never counted.

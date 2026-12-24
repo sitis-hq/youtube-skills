@@ -87,8 +87,11 @@ python3 <base>/scripts/apply_video.py thumbnail --video-id <id> --image thumb.jp
 No run uploads, schedules or publishes a video (ADR-683). The step writes the metadata above and
 proposes it with `ai-integration enqueue-publications` (`CONTRACT.md`, rule 19): the item's
 `metadata` is `title`, `description`, `caption` (null on YouTube), `tags`, `privacy` (`public` on
-YouTube: its scheduler makes nothing else public), `madeForKids`, `containsSyntheticMedia` (from
-`MUSIC_AI_GENERATED`) and `audio` (`original`). Lint the text with `check_metadata.py` first. The video
+YouTube: its scheduler makes nothing else public), `madeForKids`, the item's AI use
+(what AI made of it: its visuals, vocals, instrumental or only the mastering, stated from what the
+steps actually used; the field's name comes with board issue #734, and the platform derives YouTube's
+`containsSyntheticMedia`, Meta's label and the distributor's declaration from it, so a step never
+sets them) and `audio` (`original`). Lint the text with `check_metadata.py` first. The video
 and its one JPEG/PNG cover are named among the item's `assets` as artifacts of a finished run of the
 same instance; the worker uploads the video at the owner's approval and sets the cover as its
 thumbnail after processing (ADR-693, ADR-777). A video over 15 minutes needs the channel's

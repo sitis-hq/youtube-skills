@@ -582,6 +582,7 @@ def r_meta(t: Template, _: list[Template]) -> list[dict[str, Any]]:
 # The field's name comes with #734: until then a recipe names it as a placeholder marked "#734".
 AI_FACTS = ("visuals", "vocals", "instrumental", "mastering")
 SETS_FLAG = re.compile(r"\bcontainsSyntheticMedia\b")
+SETS_FROM = re.compile(r"\bcontainsSyntheticMedia`?\s*(?:from\b|as\b|to\b|:|=)")
 DK_GATE = re.compile(r"\bai_gate\b|\bAI-generated radio\b", re.I)
 
 
@@ -595,6 +596,10 @@ def r_ai_use(t: Template, _: list[Template]) -> list[dict[str, Any]]:
                 for m in SETS_FLAG.finditer(text) if not _negated(text, m)]
         if "#734" not in text:
             out.append({"where": s.label(), "text": "proposes without each item's AI use (#734)"})
+    # The prose may still set it where no step does: an item's field list in the design or a criterion.
+    steps = {s.label() for s in _enqueuing(t)}
+    out += [f for f in _hits(t, [SETS_FROM], keep=lambda s, m: not _negated(s, m)
+                             and "deriv" not in s[max(0, m.start() - 40):m.start()]) if f["where"] not in steps]
     missing = [f for f in AI_FACTS if not re.search(rf"\b{f}\b", t.all_text(), re.I)]
     if missing:
         out.append({"where": "template", "text": "the AI use leaves out " + ", ".join(missing)})
