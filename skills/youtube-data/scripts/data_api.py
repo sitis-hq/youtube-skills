@@ -7,6 +7,9 @@
                        the playlist, and with --mine the owner's search (forMine) on every whole read
   data_api.py search   --q TEXT [--published-after DATE] [--order viewCount] [--pages 1]
                        1 call a page from search's own 100 a day; refused beyond --budget
+  data_api.py playlists --mine                                the connected channel's own playlists:
+                       id, title, privacy, item count (1 unit / 50); a read only, creating one is a
+                       channel change the owner approves (propose-channel-change)
 
 Every answer carries `quota.data_api_units`, the units this call spent, and `quota.search_calls`, the
 calls it took from search.list's own bucket. The output of `videos` is a
@@ -420,6 +423,26 @@ def cmd_search(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
             "note": "search returns no view counts; pass the ids to `videos` (1 unit per 50)"}
 
 
+def cmd_playlists(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
+    """The channel's own playlists, every page: a proposal names the ones a video joins by these ids."""
+    # Only --mine: a proposal may name only the connected channel's playlists, and another channel's
+    # list would hide its private ones and so read as complete when it is not.
+    if not a.mine:
+        raise Refusal("pass --mine: only the connected channel's own playlists are read")
+    rows, token = [], None
+    while True:
+        page = client.data_api("playlists", {"part": "snippet,status,contentDetails", "mine": "true",
+                                             "maxResults": 50, "pageToken": token})
+        for it in page.get("items", []):
+            rows.append({"id": it.get("id"), "title": (it.get("snippet") or {}).get("title"),
+                         "privacy": (it.get("status") or {}).get("privacyStatus"),
+                         "item_count": _int((it.get("contentDetails") or {}).get("itemCount"))})
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    return {"ok": True, "playlists": rows}
+
+
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="data_api.py", description=__doc__.split("\n\n")[0],
                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -461,10 +484,14 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--channel-id")
     s.add_argument("--pages", type=int, default=1, help="pages of 50 (default 1)")
     s.add_argument("--budget", type=int, default=2, help="most search.list calls this may take (default 2)")
+
+    pl = sub.add_parser("playlists", help="the connected channel's own playlists, 1 unit per 50")
+    pl.add_argument("--mine", action="store_true", help="the connected channel (required)")
     return p
 
 
-COMMANDS = {"videos": cmd_videos, "channels": cmd_channels, "uploads": cmd_uploads, "search": cmd_search}
+COMMANDS = {"videos": cmd_videos, "channels": cmd_channels, "uploads": cmd_uploads, "search": cmd_search,
+            "playlists": cmd_playlists}
 
 
 def main(argv: list[str] | None = None) -> dict[str, Any]:

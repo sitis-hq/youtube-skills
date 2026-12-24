@@ -644,3 +644,35 @@ class ReportingSources(Patched):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Playlists(Patched):
+    """`playlists --mine`: the channel's own playlists, so a proposal can name the ones a video joins
+    by their YouTube ids (ADR-1090). A run only reads them: creating one is a channel change."""
+
+    def playlist(self, n, privacy="public", count=3):
+        return {"id": f"PL{n:032d}", "snippet": {"title": f"List {n}", "description": "d"},
+                "status": {"privacyStatus": privacy}, "contentDetails": {"itemCount": count}}
+
+    def test_every_page_is_read_and_each_playlist_named_by_id_title_and_privacy(self):
+        def handler(m, p, q, b):
+            self.assertEqual((m, p.rsplit("/", 1)[-1]), ("GET", "playlists"))
+            self.assertEqual(q["mine"], "true")
+            if q.get("pageToken") == "p2":
+                return {"items": [self.playlist(3, "unlisted", 0)]}
+            return {"items": [self.playlist(1), self.playlist(2, "private")], "nextPageToken": "p2"}
+        fake = self.use(Fake(handler))
+        code, out = self.run_main(data_api.main, ["playlists", "--mine"])
+        self.assertEqual(code, 0)
+        doc = json.loads(out)
+        self.assertEqual([(p["id"][-1], p["title"], p["privacy"], p["item_count"]) for p in doc["playlists"]],
+                         [("1", "List 1", "public", 3), ("2", "List 2", "private", 3), ("3", "List 3", "unlisted", 0)])
+        self.assertEqual(len(fake.calls), 2)
+        self.assertEqual(doc["quota"]["data_api_units"], 2)
+        self.assertTrue(all(c[0] == "GET" for c in fake.calls))
+
+    def test_only_the_connected_channels_own_playlists(self):
+        self.use(Fake(lambda m, p, q, b: {"items": []}))
+        code, out = self.run_main(data_api.main, ["playlists"])
+        self.assertEqual(code, 2)
+        self.assertIn("--mine", json.loads(out)["error"])
