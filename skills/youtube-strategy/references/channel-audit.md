@@ -17,7 +17,7 @@ recommended" in `thresholds.md`).
 
 | What | Where from |
 | --- | --- |
-| Every public video: id, date, format (long or Short), length, title, views | youtube-data `data_api.py` (connected channel) or `channel_baselines.py` (any channel, yt-dlp) |
+| Every public video: id, date, format (long or Short), length, title, views | youtube-data `data_api.py` (connected channel) or `channel_baselines.py` (any channel, Data API; the format told by length and frame, a heuristic) |
 | Views, watch time, average view duration and percentage, subscribers gained and lost, per video and period | youtube-data `analytics.py video-metrics` |
 | Views by traffic source, per video | `analytics.py traffic --id` |
 | Retention curve and the Intro (share watching at 30 s) | `analytics.py retention`, then youtube-metrics `retention.py --duration` (`intro_30s`) |

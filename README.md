@@ -14,7 +14,7 @@ and raising one pin on the shelf moves every copy.
 | Skill | What it gives a step |
 | --- | --- |
 | [`youtube-records`](skills/youtube-records/SKILL.md) | The memory contract between the recipes: record kinds, keys, units, one writer per kind; `records.py` validates and writes |
-| [`youtube-data`](skills/youtube-data/SKILL.md) | Data API and Analytics API reads within quota, retention curves, transcripts, competitor thumbnails |
+| [`youtube-data`](skills/youtube-data/SKILL.md) | Data API and Analytics API reads within quota, channel baselines, retention curves, transcripts through DataForSEO, competitor thumbnails |
 | [`youtube-metrics`](skills/youtube-metrics/SKILL.md) | Growth velocity and anomalies, candidate scoring, outliers both ways, retention diagnosis, title and thumbnail-text checks |
 | [`youtube-thumbnail-check`](skills/youtube-thumbnail-check/SKILL.md) | Computer-vision measurements of a thumbnail: faces, contrast, colour, text density, mobile legibility |
 | [`youtube-demand`](skills/youtube-demand/SKILL.md) | Keyword demand through DataForSEO (`dfs.py` makes every call): volume, CPC, web keyword difficulty, YouTube interest index, YouTube SERP competition, niches ranked by demand against competition |
@@ -64,7 +64,6 @@ finds it relative to its own file.
 | --- | --- | --- |
 | `opencv-python-headless` | any 4.8+ or 5.x; CI tests 5.0.0.93 and 4.14.0.94 | `youtube-thumbnail-check`, `youtube-channel-setup` previews |
 | `numpy` | resolved with opencv (2.4.6 on CPython 3.11) | the same — not attached on its own: the shelf installs a library with its dependencies, from wheels |
-| `yt-dlp` | shelf pin | `youtube-data` (transcripts, public thumbnails) |
 
 Faces are found by YuNet (`cv2.FaceDetectorYN`, model in `skills/youtube-thumbnail-check/models`),
 not the Haar cascade: opencv 5.x ships without the cascades and `CascadeClassifier` (checked in the

@@ -139,7 +139,8 @@ listed after the others. Search numbers (`--labs`, `--trends` with `--anchor`, a
 are reported under `search` and do not rank.
 
 Breakouts need each channel's median: run youtube-data `channel_baselines.py` on the same SERP
-files first (public pages through yt-dlp, no token). Without it, openness is spread and freshness
+files first (the Data API with the run's YouTube token, about 2 units a channel; before the
+project's YouTube connection exists there is none). Without it, openness is spread and freshness
 only and `confidence` says "low". `same_results` lists term pairs whose top results are at least half
 the same videos: one audience, not two niches.
 

@@ -102,5 +102,24 @@ the read reports is written `available=false`, which the studio record exists to
 - Thumbnails: `https://i.ytimg.com/vi/<id>/{maxresdefault,sddefault,hqdefault}.jpg` and
   `https://i.ytimg.com/vi_webp/<id>/<size>.webp`. maxresdefault (1280×720) is missing for many
   videos; hqdefault (480×360) exists for every public one.
-- Subtitles through yt-dlp: uploaded tracks by language code, auto-captions as `<lang>` or
-  `<lang>-orig`. Auto-captions in another language than the spoken one are machine translations.
+
+## Subtitles — DataForSEO, not YouTube
+
+Read 2026-12-24 from docs.dataforseo.com (`/v3/serp/youtube/video_subtitles/live/advanced` and
+`task_post`, `/v3/serp/youtube/video_info/live/advanced`).
+
+- `captions.download` (Data API) needs the `youtube.force-ssl` scope, which can write to the channel;
+  a run's token reads only, so it is not used. YouTube's public pages are not read (the owner's decision
+  of 2026-12-24).
+- `video_subtitles` takes one task: `video_id`, `location_name` or `location_code`, `language_code` or
+  `language_name` (all required), and optionally `subtitles_language` (the track's language) and
+  `subtitles_translate_language`. `transcript.py` sends the channel's language as
+  `subtitles_translate_language` and leaves the original to DataForSEO, since a step does not know a
+  video's spoken language. Live costs $0.006 a task in the docs' example, Standard (`task_post`)
+  $0.0036; the answer's `cost` is the truth.
+- The result gives `origin_language`, `translate_language` and `items`, each `{"type":
+  "youtube_subtitles", "text", "start_time", "end_time", "duration_time"}` in seconds. It does not say
+  whether the track was uploaded or generated; `video_info` does (`subtitles[].is_auto_generated`), at
+  another $0.006.
+- A video without subtitles is not a documented error code; `transcript.py` reads a task with no items,
+  or `40102` "No Search Results", as no subtitles.

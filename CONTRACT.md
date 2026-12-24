@@ -49,7 +49,7 @@ The tools of this set on the shelf:
 | Shelf entry | Kind | What it gives |
 | --- | --- | --- |
 | `youtube-records` | skill | the memory contract; `records.py` |
-| `youtube-data` | skill | Data, Analytics and Reporting API reads; transcripts; thumbnails |
+| `youtube-data` | skill | Data, Analytics and Reporting API reads; transcripts (through DataForSEO); thumbnails |
 | `youtube-metrics` | skill | velocity, candidate scoring, outliers, retention, title checks, YPP |
 | `youtube-thumbnail-check` | skill | thumbnail measurements and the judging checklist |
 | `youtube-demand` | skill | DataForSEO requests and their normalisation |
@@ -59,11 +59,15 @@ The tools of this set on the shelf:
 | `youtube-community` | skill | comment triage and replies |
 | `youtube-studio` | skill | Studio playbooks and `intent.py` for irreversible actions |
 | `dataforseo-mcp-server` | MCP | DataForSEO API (`api_request`) |
-| `yt-dlp` | CLI | public video data, subtitles |
 | `poyoapi` | CLI | image generation (`poyo`) |
 | `opencv-python-headless` | library | needed by `youtube-thumbnail-check` and `youtube-channel-setup` previews; it brings numpy |
 
 `playwright` and `ai-integration` are platform tools that every run has. Never attach them.
+
+YouTube is read through its APIs, and a video's subtitles through DataForSEO (youtube-data
+`transcript.py`); never through YouTube's public pages for their data — no `yt-dlp`, no browser reading
+a channel's or a video's page for its videos, counts, text or settings (the owner's decision of 2026-12-24, for ADR-683's reason: YouTube's terms forbid automated
+access outside the API). `records.py audit-recipe` turns a recipe that names either red.
 
 Attach each skill **to the step that uses it**, not to the whole recipe. The one exception is
 `youtube-records`: attach it to the recipe, because most steps read or write records.
@@ -127,7 +131,7 @@ A step declares exactly the keys it uses, with `declare-cred-key` on that step.
 | `YOUTUBE_REFRESH_TOKEN` | secret | the worker, when the owner completes the Connect dialog (Onboarding step 11) | every API step; `ai-integration oauth-token --connection YOUTUBE` needs it declared |
 | `GOOGLE_SESSION` | session | the owner signs in once in the worker's browser | Google Cloud console and Google Auth Platform |
 | `YT_STUDIO_SESSION` | session | the owner signs in once at **`studio.youtube.com`** in the worker's browser | every Studio step; its browser tools are `mcp__playwright-yt-studio__*` |
-| `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | secret | the owner, from DataForSEO's API Access page (not the website password) | `dataforseo-mcp-server` |
+| `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | secret | the owner, from DataForSEO's API Access page (not the website password) | `dataforseo-mcp-server`, youtube-demand `dfs.py`, youtube-data `transcript.py` |
 | `POYO_API_KEY` | secret | the owner | `poyo` image generation |
 | `LINK_<NAME>` (e.g. `LINK_SPOTIFY`, `LINK_APPLE_MUSIC`, `LINK_INSTAGRAM`, `LINK_WEBSITE`) | config | Onboarding step 13, with `update-project-credentials` | links a recipe must put into descriptions or the About page |
 | `BUSINESS_EMAIL` | config | Onboarding step 13, with `update-project-credentials` | the channel's business contact, for the About page and descriptions |
