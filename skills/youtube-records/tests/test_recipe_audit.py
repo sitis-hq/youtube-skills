@@ -496,6 +496,67 @@ class OwnNumbers(unittest.TestCase):
         self.assertNotIn("genre-reader", rules_hit(recipe_audit.audit(recipe_audit.normalize([ok]))))
 
 
+class NoPublicPages(unittest.TestCase):
+    """#733, the owner's decision of 2026-12-24: YouTube is read through its API (and DataForSEO, a vendor
+    with its own contract), never through its public pages, by yt-dlp or a browser (ADR-683's reasoning)."""
+
+    def hit(self, t: dict) -> list[dict]:
+        return [f for f in recipe_audit.audit(recipe_audit.normalize([t]))["findings"] if f["rule"] == "no-public-pages"]
+
+    def test_yt_dlp_and_public_page_reads_are_red(self):
+        for text in [
+            "Resolve the link to the channel's UC id with `yt-dlp --print channel_id --playlist-items 1 <link>`.",
+            "Read each ranking channel's normal reach with channel_baselines.py. It reads public pages through yt-dlp.",
+            "Measure each ranking channel's normal reach from its public pages.",
+            "read the public channel page (`youtube.com/channel/<id>` and its `/videos`, `/about` tabs) via "
+            "`window.ytInitialData`",
+            "Read both tabs with `youtube-data: scripts/channel_baselines.py --channel-id <id>`: once with the "
+            "default tab and once with `--tab shorts`",
+            "read the Shorts tab with `youtube-data: scripts/channel_baselines.py --tab shorts`; a video on it is a Short",
+            "attach the yt_dlp CLI from the shelf",
+            "1. Read the channel's current banner and avatar first (public channel page, per Verify before acting)",
+            "these steps are not given one: read the public channel page for the About text",
+            "then look at the watch page once, or download it",
+            "Open https://www.youtube.com/channel/<id> in the browser and read the video count",
+            "It needs no token: yt-dlp reads the Videos tab",
+            "If the API has no answer, use yt-dlp",
+            "read the channel's videos tab with channel_baselines.py",
+        ]:
+            with self.subTest(text[:40]):
+                found = self.hit(template("YouTube Onboarding", [{"subtasks": [text]}]))
+                self.assertTrue(found)
+                self.assertEqual(found[0]["issue"], "#733")
+
+    def test_the_api_routes_and_prohibitions_are_green(self):
+        for text in [
+            "Read each ranking channel's normal with `youtube-data: scripts/channel_baselines.py --serp <files> "
+            "--out baselines.json` (Data API, about 3 units a channel); `--tab shorts` into its own --out",
+            "`youtube-data: scripts/transcript.py --id <id> --lang en --out <id>.srt` (DataForSEO, $0.006 a video)",
+            "never read YouTube's public pages, and never yt-dlp",
+            # DistroKid's sign-in wall: a prohibition of a public page, not a read of YouTube's.
+            "while it waits the step acts on nothing (no partial data read from a public page, no retry)",
+            # Studio's signed-out state, described: no read.
+            "is signed out (a sign-in form, a redirect to an auth host, or a public page where a private one was "
+            "expected)",
+            "Download the thumbnails with `youtube-data: scripts/thumbnails.py --ids-file <file>`",
+            "In YouTube Studio, open the Content page's Shorts tab and export it",
+            "Read the artist's public Spotify page for the monthly listeners",
+            "Never read the Shorts tab; use channel_baselines.py --tab shorts",
+            "Open https://studio.youtube.com/channel/<id>/videos and run the session check",
+            "the About links: https://www.youtube.com/@brand and the website",
+        ]:
+            with self.subTest(text[:40]):
+                self.assertEqual(self.hit(template("YouTube Recon", [{"subtasks": [text]}])), [])
+
+    def test_one_line_is_one_finding(self):
+        t = template("YouTube Recon", design="It reads public pages through yt-dlp and needs no token.")
+        self.assertEqual(len(self.hit(t)), 1)
+
+    def test_the_rule_reads_the_design_too(self):
+        t = template("YouTube Planning", design="gets drafted ones: `transcript.py --id ...` (needs\n`yt-dlp`), then")
+        self.assertEqual(self.hit(t)[0]["where"], "design.md")
+
+
 class CommandLine(unittest.TestCase):
     def run_cli(self, rows: list[dict], *extra: str) -> tuple[int, dict]:
         with tempfile.TemporaryDirectory() as d:

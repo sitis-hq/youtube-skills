@@ -549,6 +549,64 @@ def r_genre(t: Template, _: list[Template]) -> list[dict[str, Any]]:
     return [{"where": "template", "text": "reads a song's genre from its title alone, not its first tag"}]
 
 
+# #733, the owner's decision of 2026-12-24: YouTube is read through its API, and subtitles through
+# DataForSEO (a vendor with its own contract), never through YouTube's public pages — not by yt-dlp, not
+# by a browser reading a channel page — for the reasoning that bans browser writes (ADR-683: no automated
+# means outside the API). A prohibition ("never yt-dlp") is the rule itself.
+YT_DLP = re.compile(r"\byt[-_]dlp\b", re.I)
+PUBLIC_READS = [
+    re.compile(r"\bytInitialData\b"),
+    # "read the public channel page", "(public channel page, per Verify before acting)"
+    re.compile(r"\bpublic\s+(?:YouTube\s+)?(?:channel|watch|video|Shorts)\s+pages?\b", re.I),
+    re.compile(r"\b(?:read|reads|reading|from)\b[^.;\n]{0,40}\bpublic\s+(?:\w+\s+)?pages?\b", re.I),
+    re.compile(r"\b(?:look(?:s|ing)? at|open(?:s|ing)?|read(?:s|ing)?)\b[^.;\n]{0,20}\bwatch page\b", re.I),
+    # A browser sent to a channel or a video: not Studio, the owner's signed-in workspace.
+    re.compile(r"\b(?:open|opens|opening|navigate|visit|browser_navigate|read|reads)\b[^.;\n]{0,60}?"
+               r"(?<![\w.])(?:https?://)?(?:www\.|m\.)?youtube\.com/(?:channel/|@|c/|user/|watch|shorts/)", re.I),
+]
+# Another platform's public page is not this rule's.
+OTHER_PLATFORM = re.compile(r"\b(?:Spotify|DistroKid|Apple Music|Instagram|Facebook|TikTok|Deezer|Amazon)\b", re.I)
+# The old channel_baselines.py read a channel's Videos or Shorts tab; it reads the uploads playlist now and
+# tells the format by length and frame, so a step that still says "tab" around it reads a public page.
+TAB = re.compile(r"\b(?:Shorts|Videos|Streams|both|default|channel's|its)\s+tabs?\b", re.I)
+# A prohibition of yt-dlp names it right after its negation ("never yt-dlp", "no `yt-dlp`"); a "no" further
+# back ("It needs no token: yt-dlp reads ...") is another clause's.
+YT_DLP_BANNED = re.compile(r"\b(?:never|no|not|nor|without)\s+(?:(?:use|run|attach|call|need)s?\s+)?[`'\"]?$", re.I)
+
+
+def _near_baselines(text: str, m: re.Match[str]) -> bool:
+    a, b = max(0, m.start() - 200), min(len(text), m.end() + 200)
+    before, after = text[a:m.start()], text[m.end():b]
+    # Only within the same paragraph: a Studio "Shorts tab" elsewhere in the design is another page.
+    before, after = before.rsplit("\n\n", 1)[-1], after.split("\n\n", 1)[0]
+    return "channel_baselines" in before + after
+
+
+def _prohibited(text: str, m: re.Match[str]) -> bool:
+    """A negation in the match's own clause: a colon ends a clause too ("not given one: read the public
+    channel page" reads it)."""
+    before = re.split(r"[.;:]", text[max(0, m.start() - 60):m.start()])[-1]
+    return bool(NEGATED.search(before))
+
+
+def _youtube_read(text: str, m: re.Match[str]) -> bool:
+    return not _prohibited(text, m) and not OTHER_PLATFORM.search(m.group(0))
+
+
+def r_public_pages(t: Template, _: list[Template]) -> list[dict[str, Any]]:
+    out = _hits(t, [YT_DLP], keep=lambda s, m: not YT_DLP_BANNED.search(s[max(0, m.start() - 25):m.start()]))
+    out += _hits(t, PUBLIC_READS, keep=_youtube_read)
+    out += _hits(t, [TAB], keep=lambda s, m: _near_baselines(s, m) and not _prohibited(s, m))
+    # One finding per line (or per subtask): several patterns on one sentence are one place to fix.
+    seen, unique = set(), []
+    for f in out:
+        key = (f["where"], f.get("line"), None if "line" in f else f["text"])
+        if key not in seen:
+            seen.add(key)
+            unique.append(f)
+    return unique
+
+
 RULES = [
     Rule("run-token-upload", ["#590", "#571"], "no step uploads, schedules or claims an upload itself", r_upload),
     Rule("run-token-write", ["#571", "#625", "#726"],
@@ -599,6 +657,9 @@ RULES = [
          r_stats),
     Rule("recon-velocity", ["#614"], "Recon takes its watch: videos' numbers and writes their velocity itself",
          r_recon_velocity),
+    Rule("no-public-pages", ["#733"],
+         "YouTube is read through its API and subtitles through DataForSEO: no yt-dlp, no public page "
+         "(the owner's decision of 2026-12-24)", r_public_pages),
     Rule("genre-reader", ["#590"], "a song's genre is read after the title's bracket, else from its first tag",
          r_genre),
 ]
