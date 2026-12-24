@@ -186,6 +186,7 @@ def fetch_videos(client: _yt.Client, ids: list[str], with_description: bool = Fa
 
 def channel_row(item: dict[str, Any]) -> dict[str, Any]:
     sn, st, cd = item.get("snippet", {}), item.get("statistics", {}), item.get("contentDetails", {})
+    bs, th = item.get("brandingSettings", {}), item.get("snippet", {}).get("thumbnails", {})
     return {
         "channel_id": item["id"],
         # "allowed" when the channel may upload videos longer than 15 minutes (a verified channel);
@@ -199,6 +200,14 @@ def channel_row(item: dict[str, Any]) -> dict[str, Any]:
         "views": _int(st.get("viewCount")),
         "videos": _int(st.get("videoCount")),
         "uploads_playlist": cd.get("relatedPlaylists", {}).get("uploads"),
+        # What a channel already shows, so a step that prepares its art and copy reuses what is live
+        # instead of reading the public page (#733): the About text, the keywords, the default language,
+        # the banner and the avatar. The About page's links have no field in the API.
+        "description": sn.get("description"),
+        "keywords": bs.get("channel", {}).get("keywords"),
+        "default_language": bs.get("channel", {}).get("defaultLanguage") or sn.get("defaultLanguage"),
+        "banner_url": bs.get("image", {}).get("bannerExternalUrl"),
+        "avatar_url": (th.get("high") or th.get("medium") or th.get("default") or {}).get("url"),
     }
 
 
@@ -210,7 +219,7 @@ def cmd_videos(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
 
 
 def cmd_channels(client: _yt.Client, a: argparse.Namespace) -> dict[str, Any]:
-    params: dict[str, Any] = {"part": "snippet,statistics,contentDetails,status", "maxResults": 50}
+    params: dict[str, Any] = {"part": "snippet,statistics,contentDetails,status,brandingSettings", "maxResults": 50}
     if a.mine:
         params["mine"] = "true"
     elif a.handle:

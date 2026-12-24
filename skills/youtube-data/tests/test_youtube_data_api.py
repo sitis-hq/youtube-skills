@@ -677,3 +677,20 @@ class Playlists(Patched):
         code, out = self.run_main(data_api.main, ["playlists"])
         self.assertEqual(code, 2)
         self.assertIn("--mine", json.loads(out)["error"])
+
+
+class ChannelRowShowsWhatIsLive(unittest.TestCase):
+    """#733: a step reuses the channel's live art and copy from `channels --mine`, not its public page."""
+
+    def test_the_about_text_keywords_language_banner_and_avatar_are_printed(self):
+        row = data_api.channel_row({"id": "UC" + "a" * 22, "snippet": {
+            "title": "T", "description": "About", "thumbnails": {"default": {"url": "d"}, "high": {"url": "h"}}},
+            "brandingSettings": {"channel": {"keywords": "a b", "defaultLanguage": "en"},
+                                 "image": {"bannerExternalUrl": "b"}}})
+        self.assertEqual((row["description"], row["keywords"], row["default_language"], row["banner_url"],
+                          row["avatar_url"]), ("About", "a b", "en", "b", "h"))
+
+    def test_a_channel_without_them_prints_none(self):
+        row = data_api.channel_row({"id": "UC" + "a" * 22, "snippet": {"title": "T"}})
+        self.assertEqual([row[k] for k in ("description", "keywords", "default_language", "banner_url",
+                                           "avatar_url")], [None] * 5)
