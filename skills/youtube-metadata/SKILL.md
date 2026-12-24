@@ -76,7 +76,7 @@ python3 <base>/scripts/apply_video.py thumbnail --video-id <id> --image thumb.jp
   `defaultLanguage`; lint it with `check_metadata.py` first. The script sends the whole snippet back
   (`videos.update` deletes what a request leaves out), so nothing else is lost.
 - A thumbnail is JPEG or PNG, at least 640 px wide, at most 50 MB; the API cannot read it back, so
-  look at the watch page after.
+  download the image after with youtube-data `thumbnails.py` and look at it (YouTube's page is not read).
 - `"uncertain": true` → do not retry; check the video and tell the owner. `"fallback": "studio"` →
   the connection lacks the scope; there is no Studio playbook for a video's details, so stop that
   change and ask the owner to make it by hand (the output's `playbook` says so).

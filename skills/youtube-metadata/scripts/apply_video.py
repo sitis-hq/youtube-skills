@@ -11,7 +11,7 @@
   apply_video.py thumbnail --video-id ID --image thumb.jpg
       thumbnails.set. The file is checked first (JPEG or PNG, at least 640 px wide, at most 50 MB).
       Key: thumbnail:video:<id>:<digest of the file>. The API cannot read a custom image back, so
-      the 2xx answer is the evidence and the output says to look at the watch page.
+      the 2xx answer is the evidence and the output says to download the image (thumbnails.py) and look.
 
 Not here: a video's time, visibility or upload. Those are the publishing queue's acts, never a run's
 (ADR-683, ADR-694): a recipe proposes with `ai-integration enqueue-publications` and moves with
@@ -182,7 +182,7 @@ def apply_thumbnail(client: Any, ids_fn, video_id: str, image: str) -> dict[str,
     # The Data API has no read that shows which custom image is live: the 2xx answer is the evidence.
     intent.commit(key, ids, {"file_bytes": info["bytes"]})
     return {"ok": True, "acted": True, "key": key, "units_used": client.units,
-            "say": "Set. The API cannot read the image back: look at the video's watch page."}
+            "say": "Set. The API cannot read the image back: download it with youtube-data thumbnails.py and look."}
 
 
 def parser() -> argparse.ArgumentParser:
