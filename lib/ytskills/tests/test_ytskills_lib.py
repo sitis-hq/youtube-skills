@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from ytskills import scoring, subtitles  # noqa: E402
 from ytskills.common import Refusal, parse_datetime, parse_duration, video_rows  # noqa: E402
 
-# The shape yt-dlp writes for YouTube auto-captions: inline word timings, each line shown again
+# The shape of YouTube's auto-captions in WebVTT (a Studio download): inline word timings, each line shown again
 # as the top line of the next cue, and 10 ms "hold" cues that repeat it once more.
 AUTO_VTT = """WEBVTT
 Kind: captions
@@ -88,6 +88,24 @@ class Subtitles(unittest.TestCase):
             p = Path(d) / "w.json"
             p.write_text(json.dumps({"segments": [{"start": 0, "end": 1.5, "text": " hi "}]}))
             self.assertEqual(subtitles.load(str(p)), [(0.0, 1.5, "hi")])
+
+    def test_a_dataforseo_subtitles_answer(self):
+        """The video_subtitles answer as DataForSEO documents it: items with start_time and end_time in
+        seconds; a cue that lingers past the next one's start ends there, an empty text is no cue."""
+        doc = {"status_code": 20000, "tasks": [{"status_code": 20000, "result": [{"items": [
+            {"type": "youtube_subtitles", "text": "hi &amp; <i>bye</i>", "start_time": 0, "end_time": 2.5},
+            {"type": "youtube_subtitles", "text": "  ", "start_time": 2.5, "end_time": 3},
+            {"type": "youtube_subtitles", "text": "next", "start_time": 2, "end_time": 4}]}]}]}
+        self.assertEqual(subtitles.parse_dataforseo(doc), [(0.0, 2.0, "hi & bye"), (2.0, 4.0, "next")])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "answer.json"
+            p.write_text(json.dumps(doc))
+            self.assertEqual(len(subtitles.load(str(p))), 2)
+
+    def test_a_dataforseo_answer_without_items_has_no_cues(self):
+        for doc in ({"status_code": 20000, "tasks": [{"status_code": 40102, "result": None}]},
+                    {"status_code": 20000, "tasks": [{"status_code": 20000, "result": [{"items": None}]}]}):
+            self.assertEqual(subtitles.parse_dataforseo(doc), [])
 
     def test_text_output(self):
         self.assertEqual(subtitles.to_text([(0, 1, "a"), (1, 2, "b")]), "a\nb\n")

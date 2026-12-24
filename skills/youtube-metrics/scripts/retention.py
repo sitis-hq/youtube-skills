@@ -7,7 +7,7 @@
 # seconds as percent (upstream PR #126); the watching value can be a ratio (--watch-unit); argparse
 # replaces hand parsing, so --duration's value is no longer taken for the CSV path; --transcript
 # without a way to place cliffs in seconds is refused instead of silently ignored; the transcript
-# is read by lib/ytskills/subtitles (clean yt-dlp captions); JSON-only output; the "healthy under
+# is read by lib/ytskills/subtitles (clean auto-captions); JSON-only output; the "healthy under
 # 25 %" verdict was dropped — it had no source.
 """Find where viewers leave a video, from its audience-retention curve.
 

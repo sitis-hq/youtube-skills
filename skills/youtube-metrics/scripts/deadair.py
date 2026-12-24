@@ -3,7 +3,7 @@
 # commit a2feb2104981a375ffd4f87ee04f4f5344ac43c6, skills/yt-edit/deadair.py.
 # MIT licence, Copyright (c) 2026 Jake Schincariol; the text is in licenses/youtube-agent-skill.txt.
 # Changed: the transcript reader moved to lib/ytskills/subtitles (shared with retention.py and
-# chapters.py, and cleaned of yt-dlp caption markup); argparse and JSON-only output; restarts are
+# chapters.py, and cleaned of YouTube auto-caption markup); argparse and JSON-only output; restarts are
 # compared on words of any script, not only [a-z], so a non-English restart is found and a
 # non-English line no longer reads as empty; filler words are English and the output says so for
 # another --lang instead of finding none in silence.

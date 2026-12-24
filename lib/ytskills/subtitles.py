@@ -2,10 +2,12 @@
 # commit a2feb2104981a375ffd4f87ee04f4f5344ac43c6, skills/yt-edit/deadair.py (`parse_ts`, `load`).
 # MIT licence, Copyright (c) 2026 Jake Schincariol; the text is in licenses/youtube-agent-skill.txt.
 # Changed: cues are read block by block, so a WebVTT cue identifier is no longer glued to the
-# previous cue's text; yt-dlp's inline word timings (<00:00:01.120><c>...</c>), other tags and HTML
-# entities are removed; the rolling duplicate lines of YouTube auto-captions are collapsed; WebVTT
-# headers, NOTE and STYLE blocks are skipped; SRT and plain-text writers were added.
-"""Timed transcripts: read SRT, WebVTT (including yt-dlp auto-captions) and whisper JSON into cues.
+# previous cue's text; the inline word timings of YouTube's auto-captions (<00:00:01.120><c>...</c>),
+# other tags and HTML entities are removed; the rolling duplicate lines of YouTube auto-captions are
+# collapsed; WebVTT headers, NOTE and STYLE blocks are skipped; SRT and plain-text writers were added;
+# DataForSEO's video_subtitles answer is read.
+"""Timed transcripts: read SRT, WebVTT (including YouTube's auto-captions as Studio downloads them),
+whisper JSON and DataForSEO's video_subtitles answer into cues.
 
 A cue is (start_seconds, end_seconds, text). retention.py, deadair.py and chapters.py read cues;
 youtube-data's transcript.py writes them as SRT or plain text.
@@ -68,7 +70,11 @@ def parse_timed_text(raw: str) -> list[Cue]:
             continue
         cur[2].append(text)
         recent = (recent + [text])[-3:]
-    # A line that appeared in one cue and lingered on screen ends when the next one starts.
+    return _end_at_next(cues)
+
+
+def _end_at_next(cues: list[Cue]) -> list[Cue]:
+    """A line that appeared in one cue and lingered on screen ends when the next one starts."""
     out: list[Cue] = []
     for i, (s, e, t) in enumerate(cues):
         if i + 1 < len(cues) and cues[i + 1][0] < e:
@@ -84,11 +90,31 @@ def parse_whisper_json(raw: str) -> list[Cue]:
             if clean_line(s.get("text") or "")]
 
 
+def is_dataforseo(doc: object) -> bool:
+    return isinstance(doc, dict) and isinstance(doc.get("tasks"), list) and "status_code" in doc
+
+
+def parse_dataforseo(doc: dict) -> list[Cue]:
+    """DataForSEO's /v3/serp/youtube/video_subtitles answer: each task's result items carry `text`,
+    `start_time` and `end_time` in seconds (docs.dataforseo.com, read 2026-12-24). A failed task or one
+    without items gives no cues; the caller tells "no subtitles" from a failure by the task's code."""
+    cues: list[Cue] = []
+    for task in doc.get("tasks") or []:
+        for result in (task or {}).get("result") or []:
+            for item in (result or {}).get("items") or []:
+                text = clean_line(str(item.get("text") or ""))
+                start, end = item.get("start_time"), item.get("end_time")
+                if text and isinstance(start, (int, float)) and isinstance(end, (int, float)):
+                    cues.append((float(start), float(max(start, end)), text))
+    return _end_at_next(sorted(cues, key=lambda c: c[0]))
+
+
 def load(path: str) -> list[Cue]:
     with open(path, encoding="utf-8", errors="replace") as fh:
         raw = fh.read()
     if path.endswith(".json"):
-        return parse_whisper_json(raw)
+        doc = json.loads(raw)
+        return parse_dataforseo(doc) if is_dataforseo(doc) else parse_whisper_json(raw)
     return parse_timed_text(raw)
 
 
