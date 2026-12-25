@@ -318,6 +318,11 @@ class Probes(unittest.TestCase):
         self.assertIn("approval-around-proposal", self.hit(self.cmr([sub.replace("cmr.py scan distrokid; ", ""),
                                                                      *GOOD_PROPOSE])))
 
+    def test_the_new_version_question_is_no_approval(self):
+        sub = ("6.00a0 ask the owner with buttons whether this release is a new version of a song already out, and "
+               "which, then pass it to cmr.py scan publications")
+        self.assertNotIn("approval-around-proposal", self.hit(self.cmr([sub, *GOOD_PROPOSE])))
+
     def test_saying_the_chat_approves_nothing_is_green(self):
         sub = GOOD_PROPOSE[2] + " (never asking him to approve the texts in the chat)"
         self.assertNotIn("approval-around-proposal", self.hit(self.cmr([*GOOD_PROPOSE[:2], sub])))

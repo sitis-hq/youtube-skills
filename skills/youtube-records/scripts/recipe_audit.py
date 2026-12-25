@@ -236,8 +236,11 @@ ASKS = re.compile(r"await-reply|\b[Bb]uttons?\b|\b[Ww]ait(?:s|ing)? (?:up to|for
                   r"\b[Cc]onfirm(?:s|ed)?\b[^.;]{0,30}\b(?:times?|texts?|metadata|titles?|thumbnails?)\b")
 # A question that is no approval: the owner's links (ADR-897), the release's own date (ADR-692), a
 # project setting asked once and saved, and the distributor's read asking which entry is the song (the
-# scan's own question; once the links left the scan subtask, it stood there alone).
-MAY_ASK = re.compile(r"update-project-credentials|--set date=|links\.offer|\bscan links\b|\bscan distrokid\b")
+# scan's own question; once the links left the scan subtask, it stood there alone), and whether the
+# release is a new version of a song already out (the owner's decision of 2026-12-24: a fact of the
+# release the scan needs, asked once, not an approval of a post).
+MAY_ASK = re.compile(r"update-project-credentials|--set date=|links\.offer|\bscan links\b|\bscan distrokid\b|"
+                     r"\bnew version of a song already out\b")
 
 
 def _enqueuing(t: Template) -> list[Step]:
