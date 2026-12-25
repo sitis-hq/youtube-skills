@@ -222,7 +222,7 @@ ENQUEUE = re.compile(r"\benqueue-publications\b")
 # calls one asks nothing around it and ends on it (the owner's decision of 2026-12-18). Not
 # move-publication-set: it moves the release's own date (ADR-692), which the chat may still confirm.
 PROPOSE = re.compile(r"\b(?:enqueue-publications|propose-post-edit|propose-channel-change|"
-                     r"propose-publication-operation)\b")
+                     r"propose-publication-operation|propose-comment-actions)\b")
 NEGATED = re.compile(r"\b(?:never|not|no|nor|without|nothing)\b[^.;]{0,60}$", re.I)
 
 

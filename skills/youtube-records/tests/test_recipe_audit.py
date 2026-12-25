@@ -323,6 +323,14 @@ class Probes(unittest.TestCase):
                "which, then pass it to cmr.py scan publications")
         self.assertNotIn("approval-around-proposal", self.hit(self.cmr([sub, *GOOD_PROPOSE])))
 
+    def test_a_comment_proposal_is_held_like_any_proposal(self):
+        t = template("YouTube Community", [{"subtasks": [
+            "6.2 ai-integration propose-comment-actions --destination-id <id> --actions-file a.json",
+            "6.3 then ask the owner to approve the replies in the chat with buttons"]}])
+        hit = rules_hit(recipe_audit.audit(recipe_audit.normalize([t])))
+        self.assertIn("approval-around-proposal", hit)
+        self.assertIn("proposal-last-act", hit)
+
     def test_saying_the_chat_approves_nothing_is_green(self):
         sub = GOOD_PROPOSE[2] + " (never asking him to approve the texts in the chat)"
         self.assertNotIn("approval-around-proposal", self.hit(self.cmr([*GOOD_PROPOSE[:2], sub])))
